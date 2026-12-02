@@ -1,6 +1,6 @@
 {
-  "supabaseUrl": "",
-  "publishableKey": "",
+  "firebaseApiKey": "AIzaSyC7Idwc5vVBqOaO0KL_O4fOAktwYLOKfyg",
+  "firebaseProjectId": "jornada-na-estrada-aa9b9",
   "accountUrl": "",
   "playStoreUrl": ""
 }
