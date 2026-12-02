@@ -1,11 +1,10 @@
-import { client, getConfig } from "./account-api.js";
+import { deleteAccount, getConfig, listShifts, refreshSession, resetPassword, saveShift, signIn, signUp } from "./account-api.js";
 
 const $ = (id) => document.getElementById(id);
 const device = window.AndroidJornada;
 const isAndroid = typeof device.notificationSettings === "function";
 const GUEST = "00000000-0000-0000-0000-000000000000";
 const config = await getConfig().catch(() => null);
-const api = config ? client(config) : null;
 const date = new Intl.DateTimeFormat("pt-BR", { dateStyle: "short", timeStyle: "short" });
 let session;
 let refreshInFlight;
@@ -59,9 +58,7 @@ async function token() {
   if (session.expires_at > Date.now() / 1000 + 60) return session.access_token;
   if (!refreshInFlight) {
     const current = session;
-    refreshInFlight = api("/auth/v1/token?grant_type=refresh_token", {
-      method: "POST", body: { refresh_token: current.refresh_token }
-    }).then((reply) => {
+    refreshInFlight = refreshSession(config, current.refresh_token).then((reply) => {
       if (session?.user.id !== current.user.id) throw new Error("A conta mudou durante a sincronização.");
       saveSession(reply);
       return session.access_token;
@@ -98,29 +95,19 @@ async function sync() {
     const access = await token();
     for (const shift of snapshot().pending ?? []) {
       if (session?.user.id !== user) return;
-      await api("/rest/v1/jornada_registros?on_conflict=id", {
-        method: "POST", token: access, prefer: "resolution=ignore-duplicates,return=minimal",
-        body: { id: shift.id, user_id: user, started_at: new Date(shift.start).toISOString(),
-          ended_at: new Date(shift.end).toISOString(), segments: shift.segments, metrics: shift.metrics }
-      });
+      await saveShift(config, user, access, shift);
       if (session?.user.id !== user) return;
       readyLocal = [shift, ...readyLocal.filter((row) => row.id !== shift.id)];
       device.synced(user, shift.id);
     }
-    const rows = [];
-    for (let from = 0; ; from += 250) {
-      const page = await api(`/rest/v1/jornada_registros?select=id,started_at,ended_at,segments,metrics&order=started_at.desc,id.desc&limit=250&offset=${from}`, { token: access });
-      if (session?.user.id !== user) return;
-      rows.push(...page);
-      if (page.length < 250) break;
-    }
-    cloud = rows.map((row) => ({ ...row, start: Date.parse(row.started_at), end: Date.parse(row.ended_at) }));
+    cloud = await listShifts(config, user, access);
+    if (session?.user.id !== user) return;
     const fetched = new Set(cloud.map((row) => row.id));
     readyLocal = readyLocal.filter((row) => !fetched.has(row.id));
     txt("syncStatus", "Histórico sincronizado.");
   } catch (error) {
     if (session?.user.id !== user) return;
-    if (["refresh_token_not_found", "refresh_token_already_used", "session_not_found", "user_not_found"].includes(error.code)) {
+    if (["TOKEN_EXPIRED", "INVALID_REFRESH_TOKEN", "USER_NOT_FOUND"].includes(error.code)) {
       clearAccount();
       txt("accessStatus", "Entre novamente para retomar a sincronização.");
     } else {
@@ -221,13 +208,7 @@ async function authAction(signup) {
   try {
     const email = $("email").value.trim();
     const password = $("password").value;
-    const redirect = encodeURIComponent(config.accountUrl);
-    const reply = await api(signup ? "/auth/v1/signup?redirect_to=" + redirect :
-      "/auth/v1/token?grant_type=password", { method: "POST", body: { email, password } });
-    if (!reply?.access_token) {
-      txt("accessStatus", "Confira seu e-mail. Depois de confirmar o cadastro, volte para entrar.");
-      return;
-    }
+    const reply = await (signup ? signUp(config, email, password) : signIn(config, email, password));
     saveSession(reply);
     show(session);
     txt("accessStatus", "");
@@ -248,8 +229,7 @@ $("recover").onclick = async () => {
   const email = $("email");
   if (!email.reportValidity()) return;
   try {
-    await api("/auth/v1/recover?redirect_to=" + encodeURIComponent(config.accountUrl),
-      { method: "POST", body: { email: email.value.trim() } });
+    await resetPassword(config, email.value.trim());
     txt("accessStatus", "Se houver uma conta, você receberá o link para redefinir a senha.");
   } catch (error) { txt("accessStatus", error.message); }
 };
@@ -273,16 +253,8 @@ $("logout").onclick = async () => {
   if (accountBusy) return;
   if (!confirm("Sair da conta e interromper o registro neste aparelho?")) return;
   accountBusy = true;
-  try {
-    if (!session.guest && navigator.onLine) {
-      const access = await token();
-      await api("/auth/v1/logout?scope=local", { method: "POST", token: access }).catch(() => {});
-    }
-  } catch { /* Local sign-out is available offline. */ }
-  finally {
-    clearAccount();
-    accountBusy = false;
-  }
+  clearAccount();
+  accountBusy = false;
 };
 $("deleteOpen").onclick = () => { $("deleteForm").hidden = false; $("deletePassword").focus(); };
 $("cancelDelete").onclick = () => { $("deletePassword").value = ""; $("deleteForm").hidden = true; };
@@ -292,10 +264,8 @@ $("deleteForm").onsubmit = async (event) => {
   accountBusy = true;
   txt("accountStatus", "Excluindo conta…");
   try {
-    const reply = await api("/auth/v1/token?grant_type=password", {
-      method: "POST", body: { email: session.user.email, password: $("deletePassword").value }
-    });
-    await api("/rest/v1/rpc/jornada_excluir_conta", { method: "POST", body: {}, token: reply.access_token });
+    const reply = await signIn(config, session.user.email, $("deletePassword").value);
+    await deleteAccount(config, session.user.id, reply.access_token);
     clearAccount(true);
     txt("accessStatus", "Conta e jornadas sincronizadas excluídas.");
   } catch (error) { txt("accountStatus", error.message || "Não foi possível excluir a conta."); }
@@ -333,7 +303,7 @@ if (!isAndroid) {
 if (!config) {
   $("login").hidden = true;
   $("offline").hidden = false;
-  txt("accessDescription", "O Supabase ainda não está configurado nesta versão. Você pode testar o GPS e os horários no próprio aparelho.");
+  txt("accessDescription", "O Firebase ainda não está configurado nesta versão. Você pode testar o GPS e os horários neste aparelho.");
 } else {
   try {
     const saved = device.readSession();
