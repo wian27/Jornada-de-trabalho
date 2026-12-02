@@ -2,7 +2,7 @@
 <html lang="pt-BR">
 <head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self' https://*.supabase.co; base-uri 'none'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self' https://identitytoolkit.googleapis.com https://securetoken.googleapis.com https://firestore.googleapis.com; base-uri 'none'; form-action 'none'">
 <title>Minha conta · Jornada na Estrada</title>
 <link rel="stylesheet" href="./style.css"><script type="module" src="./conta.js"></script>
 </head>
@@ -19,10 +19,6 @@
 <form id="recover" hidden>
 <label>E-mail cadastrado<input id="recoverEmail" type="email" autocomplete="email" required></label>
 <button class="dark">Enviar link de recuperação</button>
-</form>
-<form id="reset" hidden>
-<label>Nova senha<input id="newPassword" type="password" autocomplete="new-password" minlength="8" maxlength="72" required></label>
-<button class="dark">Salvar nova senha</button>
 </form>
 <p id="status" role="status"></p>
 <button id="toggleRecovery" class="link" hidden>Esqueci a senha</button>
