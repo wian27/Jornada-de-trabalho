@@ -1,0 +1,78 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#182921">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self' https://*.supabase.co; img-src 'self'; base-uri 'none'; form-action 'none'; worker-src 'self'">
+<title>Jornada na Estrada</title>
+<link rel="stylesheet" href="./style.css">
+<script type="module" src="./web-main.js"></script>
+</head>
+<body>
+<header><div class="wrap bar"><strong>Jornada na Estrada</strong><a id="playLink" hidden>Abrir na Play Store</a><span id="playPending" hidden>Play Store · em breve</span></div></header>
+<main class="wrap">
+<section class="panel" id="access">
+<h1>Minha jornada</h1>
+<p id="accessDescription">Entre para salvar suas jornadas e consultar o histórico em outro aparelho.</p>
+<form id="login">
+<label>E-mail<input id="email" type="email" autocomplete="email" maxlength="254" required></label>
+<label>Senha<input id="password" type="password" autocomplete="current-password" minlength="8" maxlength="72" required></label>
+<div class="actions"><button class="primary" type="submit" value="login">Entrar</button><button type="submit" value="signup">Criar conta</button></div>
+<button class="link" id="recover" type="button">Esqueci a senha</button>
+</form>
+<button class="primary" id="offline" type="button" hidden>Testar neste aparelho</button>
+<p id="accessStatus" role="status"></p>
+</section>
+<div id="dashboard" hidden>
+<section class="hero">
+<div class="topline"><div><p class="eyebrow">DIÁRIO DO MOTORISTA</p><h1>Minha jornada</h1></div><span class="badge" id="gps">GPS desligado</span></div>
+<p id="who"></p>
+<div class="metrics">
+<div><span>Direção desde a pausa</span><strong id="cycle">00:00</strong></div>
+<div><span>Direção na jornada</span><strong id="moving">00:00</strong></div>
+<div><span>Parado na jornada</span><strong id="stopped">00:00</strong></div>
+</div>
+<p id="hint" role="status"></p>
+<div class="actions"><button class="primary" id="gpsToggle">Ativar GPS</button><button id="retryGps" hidden>Tentar novamente</button><button id="finish" disabled>Encerrar jornada</button><button id="break" disabled>Confirmar pausa</button></div>
+</section>
+<p id="gpsNotice"></p>
+<p id="notificationNotice" hidden>Ative as notificações nas configurações do Android para ouvir os avisos de descanso. <button class="link" id="notificationSettings">Abrir configurações</button></p>
+<div class="columns">
+<section class="panel">
+<h2>Calcular saída e retorno</h2>
+<form id="calculator">
+<label>Entrada<input id="entry" type="datetime-local" required></label>
+<div class="fields">
+<label>Jornada prevista (min)<input id="target" type="number" value="480" min="1" max="1440" required></label>
+<label>Pausas previstas (min)<input id="pauses" type="number" value="60" min="0" max="1440" required></label>
+</div>
+<label>Saída real <small>opcional</small><input id="actual" type="datetime-local" step="1"></label>
+<label>Descanso entre jornadas (h)<input id="rest" type="number" value="11" min=".5" max="168" step=".5" required></label>
+<button class="dark">Calcular horários</button>
+</form>
+<p id="result" class="result" role="status" hidden></p>
+</section>
+<section class="panel">
+<h2>Histórico</h2>
+<p id="syncStatus" role="status"></p>
+<button class="link" id="syncButton">Sincronizar agora</button>
+<div id="history"></div>
+</section>
+</div>
+<section class="panel account">
+<h2>Conta</h2>
+<p>Sincronizamos horários e duração dos períodos com sua conta. As coordenadas do GPS são usadas no aparelho para detectar movimento.</p>
+<div class="actions"><button id="logout">Sair</button><button id="deleteOpen">Excluir conta</button></div>
+<form id="deleteForm" hidden>
+<p>Isso apaga sua conta e as jornadas sincronizadas. Se você usa o app em outros aparelhos, limpe os dados locais nesses aparelhos.</p>
+<label>Confirme sua senha<input id="deletePassword" type="password" autocomplete="current-password" required maxlength="72"></label>
+<div class="actions"><button class="danger">Excluir definitivamente</button><button id="cancelDelete" type="button">Cancelar</button></div>
+</form>
+<p id="accountStatus" role="status"></p>
+</section>
+</div>
+<footer id="footer" hidden><button class="link" id="privacy">Política de privacidade</button><button class="link" id="accountPage">Gerenciar conta pela web</button></footer>
+</main>
+</body>
+</html>

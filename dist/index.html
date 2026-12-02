@@ -1,0 +1,79 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#182921">
+<title>Jornada na Estrada</title>
+<link rel="manifest" href="./manifest.webmanifest">
+<link rel="icon" href="./icon-192.png">
+<link rel="stylesheet" href="./style.css?v=4">
+<script type="module" src="./app.js?v=4"></script>
+</head>
+<body>
+<header class="top"><div class="wrap bar"><a class="brand" href="./"><img alt="" src="./icon-192.png" width="42" height="42"> Jornada na Estrada</a><button class="outline" id="install">Instalar app</button></div></header>
+<main class="wrap">
+<section class="panel profile" aria-label="Perfil neste aparelho">
+<form id="profileForm"><label for="profileName">Seu nome ou apelido <small>salvo neste aparelho</small></label>
+<div class="profileRow"><input id="profileName" maxlength="50" required autocomplete="nickname" placeholder="Como quer ser chamado?"><button class="dark" type="submit">Continuar</button></div></form>
+<div id="profileSaved" class="profileRow" hidden><strong id="profileLabel"></strong><button type="button" class="outline" id="editProfile">Editar nome</button></div>
+</section>
+<section class="hero" aria-labelledby="title">
+<div class="herohead"><div><p class="eyebrow">DIÁRIO DO MOTORISTA</p><h1 id="title">Minha jornada</h1></div><span class="badge" id="badge">GPS desligado</span></div>
+<p class="status" id="status" role="status">Ative o GPS antes de sair. A jornada começa quando o celular detecta movimento.</p>
+<div class="reminder" id="reminder" role="alert" hidden><span id="reminderText"></span><button type="button" class="reminderClose" id="dismissReminder" aria-label="Fechar aviso">Fechar</button></div>
+<div class="metrics">
+<div><span>Em movimento</span><strong id="moving">00:00:00</strong></div>
+<div><span>Parado</span><strong id="stopped">00:00:00</strong></div>
+<div><span>Trabalho registrado</span><strong id="work">00:00:00</strong></div>
+</div>
+<p class="details" id="details">Aguardando início da jornada</p>
+<div class="actions"><button id="enable" class="primary">Ativar GPS</button><button id="retry" class="outline" hidden>Tentar conectar GPS</button><button id="end" class="outline" disabled>Encerrar jornada</button></div>
+</section>
+<p class="gps-note" id="gpsNote">O app lembra sua preferência de GPS. Mantenha a tela ligada e o app visível para registrar. Se o navegador suspender o GPS, o app retoma ao voltar e mostra a lacuna no histórico.</p>
+<section class="panel settings" aria-labelledby="settingsTitle">
+<h2 id="settingsTitle">Configurar jornada e alertas</h2>
+<p>Escolha o limite de trabalho efetivo usado nos avisos. O app acompanha o GPS e as paradas registradas no histórico.</p>
+<div class="fields">
+<label class="wide" for="workLimit">Limite diário de jornada
+<select id="workLimit">
+<option value="480">8 horas — jornada normal</option>
+<option value="600">10 horas — 8h + até 2h extras</option>
+<option value="720">12 horas — 8h + até 4h extras, somente com autorização coletiva</option>
+</select></label>
+<div class="wide notification-controls"><button type="button" class="primary" id="enableNotifications">Ativar avisos no celular</button><span id="notificationStatus" role="status">Avisos do celular desativados.</span></div>
+</div>
+<p class="settingsNote">O app avisa antes de completar 5h30 seguidas em movimento e ao atingir o limite de jornada escolhido. Os avisos dependem do GPS e das permissões do aparelho; confira também seu controle oficial de jornada.</p>
+</section>
+<div class="columns">
+<section class="panel">
+<h2>Calcular saída e retorno</h2>
+<p>Informe os horários para planejar a jornada ou calcular o descanso a partir da saída real.</p>
+<form id="calculator">
+<div class="fields">
+<label>Entrada <input type="datetime-local" id="entry" required></label>
+<label>Jornada prevista <span class="field"><input type="number" id="target" min="1" max="1440" value="480" required><span>min</span></span></label>
+<label>Pausas previstas <span class="field"><input type="number" id="breaks" min="0" max="1440" value="60" required><span>min</span></span></label>
+<label>Descanso entre jornadas <span class="field"><input type="number" id="rest" min="1" max="168" step=".5" value="11" required><span>h</span></span></label>
+<label class="wide">Saída real <small>opcional</small><input type="datetime-local" id="actual" step="1"></label>
+</div>
+<button class="dark" type="submit">Calcular horários</button>
+</form>
+<div class="result" id="result" aria-live="polite" hidden></div>
+</section>
+<section class="panel">
+<h2>Histórico</h2>
+<p>Classifique as paradas como trabalho ou intervalo. Carga, descarga e espera em serviço podem acontecer com o caminhão parado.</p>
+<div id="history"><p class="empty">As jornadas registradas aparecerão aqui.</p></div>
+</section>
+</div>
+<section class="panel android-release">
+<h2>Jornada na Estrada para Android</h2>
+<p>A edição Android registra em segundo plano e inclui avisos de descanso.</p>
+<div class="release-links"><a id="playStore" hidden>Abrir na Play Store</a><button id="playPending" disabled>Play Store · em breve</button><a href="./versao/">Abrir a nova versão web</a></div>
+<div class="release-links legal-links"><a href="./versao/conta/privacidade.html">Política de privacidade</a><a href="./versao/conta/">Exclusão de conta</a></div>
+</section>
+<p class="foot">O GPS acompanha o movimento do celular. Use o monitoramento com o telefone no caminhão. O histórico fica neste navegador e as coordenadas são descartadas após o cálculo.</p>
+</main>
+</body>
+</html>

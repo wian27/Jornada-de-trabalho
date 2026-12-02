@@ -1,0 +1,154 @@
+const MINUTE = 60000;
+const GPS_GAP = 30000;
+const authKey = "jornada-auth-v1";
+let owner = "", state = {}, watch = null, previous = null, anchor = null, candidate = null, motion = null, message = "";
+
+const parse = (value) => JSON.parse(value || "{}");
+const key = (id) => "jornada-cloud-v1:" + id;
+const save = () => { if (owner) localStorage.setItem(key(owner), JSON.stringify(state)); };
+const now = () => Date.now();
+const current = () => state.active?.segments.at(-1);
+
+function segment(type, start) {
+  const last = current();
+  if (last?.type === type) return;
+  if (last) last.end = Math.max(last.start, start);
+  state.active.segments.push({ type, start });
+}
+
+function metrics(shift, at) {
+  const counts = { moving: 0, stopped: 0, gap: 0, rest: 0, drive: state.drive ?? 0, reset: false };
+  for (const item of shift?.segments ?? []) {
+    const duration = Math.max(0, (item.end ?? at) - item.start);
+    counts[item.type] += duration;
+    if (item.type === "moving") counts.drive += duration;
+    if (item.type === "stopped" && item.category === "break") {
+      counts.rest += duration;
+      if (duration >= 30 * MINUTE) { counts.drive = 0; counts.reset = true; }
+    }
+  }
+  return counts;
+}
+
+function gap() {
+  if (state.active && state.last) { segment("gap", state.last); save(); }
+  previous = anchor = candidate = motion = null;
+}
+
+function stop() {
+  if (watch !== null) navigator.geolocation.clearWatch(watch);
+  watch = null;
+  gap();
+}
+
+function sample(fix) {
+  const at = Math.min(fix.timestamp, now());
+  const coords = fix.coords;
+  if (watch === null || !owner || now() - at > GPS_GAP || !Number.isFinite(coords.accuracy) ||
+      coords.accuracy > 35 || (previous && at <= previous)) return;
+  if (previous && at - previous > GPS_GAP) gap();
+  previous = at;
+  let speed = coords.speed;
+  if (!Number.isFinite(speed)) {
+    if (!anchor) anchor = { at, coords };
+    const seconds = (at - anchor.at) / 1000;
+    if (seconds >= 5) {
+      const latitude = (coords.latitude - anchor.coords.latitude) * 111195;
+      const longitude = (coords.longitude - anchor.coords.longitude) * 111195 *
+        Math.cos(coords.latitude * Math.PI / 180);
+      speed = Math.max(0, Math.hypot(latitude, longitude) - Math.max(coords.accuracy, anchor.coords.accuracy)) / seconds;
+      anchor = { at, coords };
+    }
+  }
+  const observed = !Number.isFinite(speed) ? null : speed >= 8 / 3.6 ? "moving" :
+    speed <= 3 / 3.6 ? "stopped" : null;
+  let change;
+  if (!observed || observed === motion) candidate = null;
+  else {
+    if (candidate?.type !== observed) candidate = { type: observed, at };
+    if (at - candidate.at >= (observed === "moving" ? 6000 : 20000)) {
+      motion = observed;
+      change = candidate;
+      candidate = null;
+    }
+  }
+  if (change?.type === "stopped") state.wait = false;
+  if (!state.active && change?.type === "moving" && !state.wait) {
+    state.active = { id: crypto.randomUUID(), start: change.at, segments: [] };
+  }
+  if (state.active && change) segment(change.type, change.at);
+  state.last = at;
+  message = "";
+  save();
+}
+
+function start() {
+  if (!owner || !state.wanted || watch !== null || document.hidden) return;
+  if (!navigator.geolocation) { message = "Localização indisponível. Abra o app pelo Chrome em HTTPS."; return; }
+  message = "Aguardando uma leitura precisa do GPS.";
+  watch = navigator.geolocation.watchPosition(sample, (error) => {
+    if (error.code === 1) stop();
+    message = error.code === 1 ? "Permita a localização no navegador para continuar." : "GPS sem sinal recente.";
+  }, { enableHighAccuracy: true, maximumAge: 0, timeout: 15000 });
+}
+
+window.AndroidJornada = {
+  readSession: () => localStorage.getItem(authKey) ?? "",
+  saveSession(value) {
+    if (value) localStorage.setItem(authKey, value); else localStorage.removeItem(authKey);
+    return true;
+  },
+  openOwner(id) {
+    if (owner === id) return;
+    stop();
+    owner = id;
+    state = parse(localStorage.getItem(key(id)));
+    gap();
+    start();
+  },
+  close(id, remove) {
+    if (owner !== id) return;
+    stop();
+    if (remove) localStorage.removeItem(key(id));
+    owner = "";
+    state = {};
+  },
+  snapshot(id) {
+    if (owner !== id) return "{}";
+    return JSON.stringify({ wanted: state.wanted, running: watch !== null, active: state.active,
+      metrics: metrics(state.active, state.last), pending: state.pending, message });
+  },
+  tracking(id, enabled) {
+    if (owner !== id) return;
+    state.wanted = enabled;
+    message = "";
+    save();
+    if (enabled) start(); else stop();
+  },
+  finish(id) {
+    if (owner !== id || !state.active) return;
+    const at = now();
+    state.wait = current()?.type === "moving";
+    gap();
+    current().end = at;
+    state.active.end = at;
+    state.active.metrics = metrics(state.active, at);
+    state.drive = state.active.metrics.drive;
+    (state.pending ??= []).push(state.active);
+    delete state.active;
+    save();
+  },
+  pause(id) {
+    if (owner === id && current()?.type === "stopped") { current().category = "break"; save(); }
+  },
+  synced(id, shift) {
+    if (owner === id) { state.pending = state.pending?.filter((row) => row.id !== shift); save(); }
+  },
+  openAccountPage(url) { window.open(url, "_blank", "noopener,noreferrer"); }
+};
+
+setInterval(() => { if (previous && now() - previous > GPS_GAP) gap(); }, 2000);
+document.addEventListener("visibilitychange", () => { if (document.hidden) gap(); else start(); });
+window.addEventListener("pagehide", stop);
+window.addEventListener("pageshow", start);
+if ("serviceWorker" in navigator) void navigator.serviceWorker.register("./sw.js").catch(() => {});
