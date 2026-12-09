@@ -2,6 +2,8 @@ package br.com.wsdevtech.jornada
 
 import android.Manifest
 import android.app.Activity
+import android.app.Notification
+import android.app.NotificationManager
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
@@ -93,6 +95,20 @@ class MainActivity : Activity() {
                 val intent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName"))
                 startActivity(intent)
             }
+        }
+
+        @JavascriptInterface fun notifyAlert(text: String) {
+            if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) return
+            val manager = getSystemService(NOTIFICATION_SERVICE) as NotificationManager
+            val alert = Notification.Builder(this@MainActivity, TrackingService.ALERT_CHANNEL)
+                .setContentTitle("Aviso de direção")
+                .setContentText(text)
+                .setStyle(Notification.BigTextStyle().bigText(text))
+                .setSmallIcon(android.R.drawable.ic_menu_mylocation)
+                .setCategory(Notification.CATEGORY_ALARM)
+                .setAutoCancel(true)
+                .build()
+            manager.notify(TrackingService.ALERT_NOTIFICATION_ID, alert)
         }
     }
 
