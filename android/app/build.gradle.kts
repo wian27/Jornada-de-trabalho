@@ -8,7 +8,7 @@ android {
     compileSdk = 36
 
     defaultConfig {
-        applicationId = "br.com.wsdevtech.jornada"
+        applicationId = "br.com.wsdevtech.jornada.teste"
         minSdk = 26
         targetSdk = 35
         versionCode = 1
