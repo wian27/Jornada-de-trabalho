@@ -25,6 +25,8 @@ class TrackingService : Service(), LocationListener {
         const val PREFS = "jornada_native_gps"
         const val QUEUE = "fixes"
         private const val CHANNEL = "jornada_tracking"
+        const val ALERT_CHANNEL = "jornada_drive_alerts"
+        const val ALERT_NOTIFICATION_ID = 702
         private const val NOTIFICATION_ID = 701
         private const val MAX_FIXES = 20000
     }
@@ -86,7 +88,14 @@ class TrackingService : Service(), LocationListener {
         if (Build.VERSION.SDK_INT >= 26) {
             val channel = NotificationChannel(CHANNEL, "Jornada e GPS", NotificationManager.IMPORTANCE_LOW)
             channel.description = "Notificação contínua durante o registro da jornada"
-            (getSystemService(NOTIFICATION_SERVICE) as NotificationManager).createNotificationChannel(channel)
+            val alerts = NotificationChannel(ALERT_CHANNEL, "Avisos de direção", NotificationManager.IMPORTANCE_HIGH)
+            alerts.description = "Avisos antes e ao atingir 5h30 de direção registrada"
+            alerts.enableVibration(true)
+            alerts.vibrationPattern = longArrayOf(0, 350, 200, 350)
+            (getSystemService(NOTIFICATION_SERVICE) as NotificationManager).apply {
+                createNotificationChannel(channel)
+                createNotificationChannel(alerts)
+            }
         }
     }
 
