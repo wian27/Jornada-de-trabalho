@@ -51,7 +51,7 @@ val packageWebApp by tasks.registering {
         js = js.replace("now() - at > GPS_GAP", "now() - at > (window.AndroidJornadaNative ? 86400000 : GPS_GAP)")
         js = js.replace(
             "openAccountPage(url) { window.open(url, \"_blank\", \"noopener,noreferrer\"); }",
-            "notificationSettings() { window.AndroidJornadaNative?.notificationSettings(); },\n  openAccountPage(url) { window.open(url, \"_blank\", \"noopener,noreferrer\"); }"
+            "notificationSettings() { window.AndroidJornadaNative?.notificationSettings(); },\n  nativeAlert(text) { window.AndroidJornadaNative?.notifyAlert(text); },\n  openAccountPage(url) { window.open(url, \"_blank\", \"noopener,noreferrer\"); }"
         )
         js = js.replace(
             "setInterval(() => { if (previous && now() - previous > GPS_GAP) gap(); }, 2000);\ndocument.addEventListener(\"visibilitychange\", () => { if (document.hidden) gap(); else start(); });\nwindow.addEventListener(\"pagehide\", stop);",
@@ -59,6 +59,16 @@ val packageWebApp by tasks.registering {
         )
         js += "\nwindow.__nativePermissionDenied = () => { watch = null; message = 'Permissão negada. Ative localização e notificações nas configurações do Android.'; };\n"
         device.writeText(js)
+
+        val app = target.resolve("app.js")
+        var appJs = app.readText()
+        appJs = appJs.replace(
+            "if (!isAndroid && alert && reachedWebAlert !== alert && latest.running) {\n    reachedWebAlert = alert;\n    if (typeof Notification !== \"undefined\" && Notification.permission === \"granted\") {\n      navigator.serviceWorker?.ready.then((worker) => worker.showNotification(\"Aviso de direção\", { body: alert })).catch(() => {});\n    }\n  }",
+            "if (alert && reachedWebAlert !== alert && latest.running) {\n    reachedWebAlert = alert;\n    if (isAndroid) device.nativeAlert?.(alert);\n    else if (typeof Notification !== \"undefined\" && Notification.permission === \"granted\") {\n      navigator.serviceWorker?.ready.then((worker) => worker.showNotification(\"Aviso de direção\", { body: alert })).catch(() => {});\n    }\n  }"
+        )
+        check(appJs.contains("if (isAndroid) device.nativeAlert?.(alert)")) { "Falha ao ligar os avisos de direção às notificações nativas." }
+        check(js.contains("nativeAlert(text) { window.AndroidJornadaNative?.notifyAlert(text); }")) { "Falha ao adicionar a ponte de avisos nativos." }
+        app.writeText(appJs)
     }
 }
 
