@@ -50,6 +50,33 @@ val packageWebApp by tasks.registering {
         )
         js = js.replace("now() - at > GPS_GAP", "now() - at > (window.AndroidJornadaNative ? 86400000 : GPS_GAP)")
         js = js.replace(
+            "const duration = Math.max(0, (item.end ?? at) - item.start);\n    counts[item.type] += duration;\n    if (item.type === \"moving\") counts.drive += duration;",
+            "const duration = Math.max(0, (item.end ?? at) - item.start);\n    if (item.type === \"gap\") {\n      counts.gap += duration;\n      const carried = item.category === \"moving\" ? \"moving\" : \"stopped\";\n      counts[carried] += duration;\n      if (carried === \"moving\") counts.drive += duration;\n    } else {\n      counts[item.type] += duration;\n      if (item.type === \"moving\") counts.drive += duration;\n    }"
+        )
+        js = js.replace(
+            "if (state.active && state.last) { segment(\"gap\", state.last); save(); }",
+            "if (state.active && state.last) { const carried = motion ?? (current()?.type === \"moving\" ? \"moving\" : \"stopped\"); segment(\"gap\", state.last); if (current()?.type === \"gap\" && !current().category) current().category = carried; save(); }"
+        )
+        js = js.replace(
+            "const observed = !Number.isFinite(speed) ? null : speed >= 8 / 3.6 ? \"moving\" :",
+            "if (Number.isFinite(speed)) { state.speedKmh = Math.round(Math.max(0, speed * 3.6)); state.speedAt = at; }\n  const observed = !Number.isFinite(speed) ? null : speed >= 8 / 3.6 ? \"moving\" :"
+        )
+        js = js.replace(
+            "metrics: metrics(state.active, state.last), pending: state.pending, message });",
+            "metrics: metrics(state.active, now()), speedKmh: state.speedAt && now() - state.speedAt <= 8000 ? state.speedKmh : null, pending: state.pending, message });"
+        )
+        js = js.replace(
+            "metrics: metrics(state.active, now()), speedKmh: state.speedAt && now() - state.speedAt <= 8000 ? state.speedKmh : null, pending: state.pending, message });",
+            "metrics: metrics(state.active, now()), speedKmh: state.speedAt && now() - state.speedAt <= 8000 ? state.speedKmh : null, lastTrip: state.lastTrip, pending: state.pending, message });"
+        )
+        js = js.replace(
+            "state.drive = state.active.metrics.drive;\n    (state.pending ??= []).push(state.active);",
+            "state.drive = state.active.metrics.drive;\n    state.lastTrip = { start: state.active.start, end: at };\n    (state.pending ??= []).push(state.active);"
+        )
+        check(js.contains("speedKmh: state.speedAt && now() - state.speedAt <= 8000")) { "Falha ao preparar o velocímetro GPS." }
+        check(js.contains("const carried = item.category === \"moving\" ? \"moving\" : \"stopped\";")) { "Falha ao contabilizar períodos sem leitura do GPS." }
+        check(js.contains("lastTrip: state.lastTrip")) { "Falha ao manter o total da última viagem." }
+        js = js.replace(
             "openAccountPage(url) { window.open(url, \"_blank\", \"noopener,noreferrer\"); }",
             "notificationSettings() { window.AndroidJornadaNative?.notificationSettings(); },\n  nativeAlert(text) { window.AndroidJornadaNative?.notifyAlert(text); },\n  openAccountPage(url) { window.open(url, \"_blank\", \"noopener,noreferrer\"); }"
         )
@@ -70,23 +97,6 @@ val packageWebApp by tasks.registering {
         check(js.contains("nativeAlert(text) { window.AndroidJornadaNative?.notifyAlert(text); }")) { "Falha ao adicionar a ponte de avisos nativos." }
         app.writeText(appJs)
 
-        var timeJs = device.readText()
-        timeJs = timeJs.replace(
-            "metrics: metrics(state.active, state.last), pending: state.pending, message });",
-            "metrics: metrics(state.active, state.last && now() - state.last <= GPS_GAP ? now() : state.last), pending: state.pending, message });"
-        )
-        timeJs = timeJs.replace(
-            "metrics: metrics(state.active, state.last && now() - state.last <= GPS_GAP ? now() : state.last), pending: state.pending, message });",
-            "metrics: metrics(state.active, state.last && now() - state.last <= GPS_GAP ? now() : state.last), lastTrip: state.lastTrip, pending: state.pending, message });"
-        )
-        timeJs = timeJs.replace(
-            "state.drive = state.active.metrics.drive;\n    (state.pending ??= []).push(state.active);",
-            "state.drive = state.active.metrics.drive;\n    state.lastTrip = { start: state.active.start, end: at };\n    (state.pending ??= []).push(state.active);"
-        )
-        check(timeJs.contains("state.last && now() - state.last <= GPS_GAP ? now() : state.last")) { "Falha ao atualizar o cronômetro em tempo real." }
-        check(timeJs.contains("lastTrip: state.lastTrip")) { "Falha ao manter o total da última viagem." }
-        device.writeText(timeJs)
-
         var timerJs = app.readText()
         timerJs = timerJs.replace(
             "const minutes = Math.floor(Math.max(0, milliseconds) / 60000);\n  return `\${String(Math.floor(minutes / 60)).padStart(2, \"0\")}:\${String(minutes % 60).padStart(2, \"0\")}`;",
@@ -98,6 +108,11 @@ val packageWebApp by tasks.registering {
             "txt(\"stopped\", time(metrics.stopped));\n  txt(\"elapsed\", time(active ? Math.max(0, (active.end ?? Date.now()) - active.start) : latest.lastTrip ? latest.lastTrip.end - latest.lastTrip.start : 0));"
         )
         check(timerJs.contains("latest.lastTrip ? latest.lastTrip.end - latest.lastTrip.start : 0")) { "Falha ao manter o cronômetro após encerrar a viagem." }
+        timerJs = timerJs.replace(
+            "txt(\"gps\", latest.running ? \"GPS monitorando\" : latest.wanted ? \"GPS aguardando\" : \"GPS desligado\");",
+            "txt(\"gps\", latest.running ? \"GPS monitorando\" : latest.wanted ? \"GPS aguardando\" : \"GPS desligado\");\n  txt(\"vehicleSpeed\", latest.speedKmh == null ? \"-- km/h\" : `\${latest.speedKmh} km/h`);"
+        )
+        check(timerJs.contains("txt(\"vehicleSpeed\", latest.speedKmh == null")) { "Falha ao mostrar a velocidade do veículo." }
         app.writeText(timerJs)
 
         val page = target.resolve("index.html")
@@ -107,11 +122,17 @@ val packageWebApp by tasks.registering {
             "<div><span>Parado na jornada</span><strong id=\"stopped\">00:00:00</strong></div>\n<div><span>Tempo total da viagem</span><strong id=\"elapsed\">00:00:00</strong></div>\n</div>\n<p id=\"hint\""
         )
         check(html.contains("id=\"elapsed\"")) { "Falha ao incluir o cronômetro total na tela." }
+        html = html.replace(
+            "<span class=\"badge\" id=\"gps\">GPS desligado</span>",
+            "<span class=\"speedBadge\" id=\"vehicleSpeed\">-- km/h</span><span class=\"badge\" id=\"gps\">GPS desligado</span>"
+        )
+        check(html.contains("id=\"vehicleSpeed\"")) { "Falha ao colocar a velocidade no topo." }
         page.writeText(html)
 
         val style = target.resolve("style.css")
         var css = style.readText()
         css = css.replace(".metrics{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;margin:22px 0 12px}", ".metrics{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px;margin:22px 0 12px}")
+        css = css.replace(".columns{display:grid;grid-template-columns:1fr 1fr;", ".speedBadge{border:1px solid #d9f284;border-radius:999px;color:#d9f284;padding:3px 8px;font-size:.82rem;font-weight:800;font-variant-numeric:tabular-nums;white-space:nowrap}.columns{display:grid;grid-template-columns:1fr 1fr;")
         css = css.replace("@media(max-width:730px){.columns{grid-template-columns:1fr}", "@media(max-width:730px){.metrics{grid-template-columns:repeat(2,minmax(0,1fr))}.columns{grid-template-columns:1fr}")
         check(css.contains("grid-template-columns:repeat(4,minmax(0,1fr))")) { "Falha ao ajustar os cartões do cronômetro." }
         style.writeText(css)
