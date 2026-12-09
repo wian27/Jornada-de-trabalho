@@ -23,7 +23,7 @@ class MainActivity : Activity() {
         web = WebView(this)
         web.settings.javaScriptEnabled = true
         web.settings.domStorageEnabled = true
-        web.settings.geolocationEnabled = true
+        web.settings.setGeolocationEnabled(true)
         web.webChromeClient = object : WebChromeClient() {
             override fun onGeolocationPermissionsShowPrompt(origin: String?, callback: android.webkit.GeolocationPermissions.Callback?) {
                 callback?.invoke(origin, hasLocationPermission(), false)
