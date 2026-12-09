@@ -69,6 +69,43 @@ val packageWebApp by tasks.registering {
         check(appJs.contains("if (isAndroid) device.nativeAlert?.(alert)")) { "Falha ao ligar os avisos de direção às notificações nativas." }
         check(js.contains("nativeAlert(text) { window.AndroidJornadaNative?.notifyAlert(text); }")) { "Falha ao adicionar a ponte de avisos nativos." }
         app.writeText(appJs)
+
+        var timeJs = device.readText()
+        timeJs = timeJs.replace(
+            "metrics: metrics(state.active, state.last), pending: state.pending, message });",
+            "metrics: metrics(state.active, state.last && now() - state.last <= GPS_GAP ? now() : state.last), pending: state.pending, message });"
+        )
+        check(timeJs.contains("state.last && now() - state.last <= GPS_GAP ? now() : state.last")) { "Falha ao atualizar o cronômetro em tempo real." }
+        device.writeText(timeJs)
+
+        var timerJs = app.readText()
+        timerJs = timerJs.replace(
+            "const minutes = Math.floor(Math.max(0, milliseconds) / 60000);\n  return `\${String(Math.floor(minutes / 60)).padStart(2, \"0\")}:\${String(minutes % 60).padStart(2, \"0\")}`;",
+            "const seconds = Math.floor(Math.max(0, milliseconds) / 1000);\n  return `\${String(Math.floor(seconds / 3600)).padStart(2, \"0\")}:\${String(Math.floor((seconds % 3600) / 60)).padStart(2, \"0\")}:\${String(seconds % 60).padStart(2, \"0\")}`;"
+        )
+        check(timerJs.contains("const seconds = Math.floor(Math.max(0, milliseconds) / 1000);")) { "Falha ao ativar a exibição de segundos." }
+        timerJs = timerJs.replace(
+            "txt(\"stopped\", time(metrics.stopped));",
+            "txt(\"stopped\", time(metrics.stopped));\n  txt(\"elapsed\", time(active ? Math.max(0, (active.end ?? Date.now()) - active.start) : 0));"
+        )
+        check(timerJs.contains("txt(\"elapsed\", time(active ? Math.max(0, (active.end ?? Date.now()) - active.start) : 0));")) { "Falha ao adicionar o tempo total da viagem." }
+        app.writeText(timerJs)
+
+        val page = target.resolve("index.html")
+        var html = page.readText()
+        html = html.replace(
+            "<div><span>Parado na jornada</span><strong id=\"stopped\">00:00</strong></div>\n</div>\n<p id=\"hint\"",
+            "<div><span>Parado na jornada</span><strong id=\"stopped\">00:00:00</strong></div>\n<div><span>Tempo total da viagem</span><strong id=\"elapsed\">00:00:00</strong></div>\n</div>\n<p id=\"hint\""
+        )
+        check(html.contains("id=\"elapsed\"")) { "Falha ao incluir o cronômetro total na tela." }
+        page.writeText(html)
+
+        val style = target.resolve("style.css")
+        var css = style.readText()
+        css = css.replace(".metrics{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;margin:22px 0 12px}", ".metrics{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px;margin:22px 0 12px}")
+        css = css.replace("@media(max-width:730px){.columns{grid-template-columns:1fr}", "@media(max-width:730px){.metrics{grid-template-columns:repeat(2,minmax(0,1fr))}.columns{grid-template-columns:1fr}")
+        check(css.contains("grid-template-columns:repeat(4,minmax(0,1fr))")) { "Falha ao ajustar os cartões do cronômetro." }
+        style.writeText(css)
     }
 }
 
