@@ -75,7 +75,16 @@ val packageWebApp by tasks.registering {
             "metrics: metrics(state.active, state.last), pending: state.pending, message });",
             "metrics: metrics(state.active, state.last && now() - state.last <= GPS_GAP ? now() : state.last), pending: state.pending, message });"
         )
+        timeJs = timeJs.replace(
+            "metrics: metrics(state.active, state.last && now() - state.last <= GPS_GAP ? now() : state.last), pending: state.pending, message });",
+            "metrics: metrics(state.active, state.last && now() - state.last <= GPS_GAP ? now() : state.last), lastTrip: state.lastTrip, pending: state.pending, message });"
+        )
+        timeJs = timeJs.replace(
+            "state.drive = state.active.metrics.drive;\n    (state.pending ??= []).push(state.active);",
+            "state.drive = state.active.metrics.drive;\n    state.lastTrip = { start: state.active.start, end: at };\n    (state.pending ??= []).push(state.active);"
+        )
         check(timeJs.contains("state.last && now() - state.last <= GPS_GAP ? now() : state.last")) { "Falha ao atualizar o cronômetro em tempo real." }
+        check(timeJs.contains("lastTrip: state.lastTrip")) { "Falha ao manter o total da última viagem." }
         device.writeText(timeJs)
 
         var timerJs = app.readText()
@@ -86,9 +95,9 @@ val packageWebApp by tasks.registering {
         check(timerJs.contains("const seconds = Math.floor(Math.max(0, milliseconds) / 1000);")) { "Falha ao ativar a exibição de segundos." }
         timerJs = timerJs.replace(
             "txt(\"stopped\", time(metrics.stopped));",
-            "txt(\"stopped\", time(metrics.stopped));\n  txt(\"elapsed\", time(active ? Math.max(0, (active.end ?? Date.now()) - active.start) : 0));"
+            "txt(\"stopped\", time(metrics.stopped));\n  txt(\"elapsed\", time(active ? Math.max(0, (active.end ?? Date.now()) - active.start) : latest.lastTrip ? latest.lastTrip.end - latest.lastTrip.start : 0));"
         )
-        check(timerJs.contains("txt(\"elapsed\", time(active ? Math.max(0, (active.end ?? Date.now()) - active.start) : 0));")) { "Falha ao adicionar o tempo total da viagem." }
+        check(timerJs.contains("latest.lastTrip ? latest.lastTrip.end - latest.lastTrip.start : 0")) { "Falha ao manter o cronômetro após encerrar a viagem." }
         app.writeText(timerJs)
 
         val page = target.resolve("index.html")
