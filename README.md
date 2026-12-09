@@ -17,6 +17,10 @@ Aplicativo web progressivo para acompanhar a jornada do motorista pelo GPS do ce
 
 Na versão web com conta, o Firebase Authentication gerencia o login por e-mail e senha, e o Cloud Firestore sincroniza as jornadas. As regras do banco estão em `firestore.rules` e cada conta só pode acessar seus próprios registros. O monitoramento do GPS continua no aparelho; o app envia ao Firestore apenas horários, períodos e métricas, sem coordenadas.
 
+## APK Android de teste
+
+O módulo Android em `android/` empacota a interface de conta e usa um serviço nativo de localização em primeiro plano. O serviço conserva leituras GPS com horário local durante a tela apagada ou minimizada; a interface processa essas leituras para atualizar os períodos em movimento e parado. O APK debug é separado do app da Play Store e deve ser usado apenas para validar o funcionamento no aparelho.
+
 Para usar GPS e notificações, publique o conteúdo em um endereço HTTPS. No celular, conceda permissão de localização e de notificações. O registro pelo navegador pode ser interrompido quando o sistema suspende o app; mantenha-o aberto durante o monitoramento.
 
 Sem entrar em uma conta, o histórico fica no armazenamento local do navegador. Com uma conta, as jornadas encerradas sincronizam com o Firestore e também podem aguardar no aparelho quando não houver conexão. Os alertas são auxiliares, baseados nos dados recebidos pelo GPS, e não substituem o controle oficial de jornada, o diário de bordo ou a orientação da empresa e do acordo coletivo aplicável.
