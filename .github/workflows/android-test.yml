@@ -1,0 +1,36 @@
+name: APK Android de teste
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "android/**"
+      - ".github/workflows/android-test.yml"
+      - "dist/versao/**"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.14"
+      - uses: android-actions/setup-android@v3
+      - name: Install Android SDK
+        run: sdkmanager "platforms;android-36" "build-tools;36.0.0"
+      - name: Build debug APK
+        run: gradle --no-daemon --console=plain -p android :app:assembleDebug
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Jornada-na-Estrada-APK-teste
+          path: android/app/build/outputs/apk/debug/app-debug.apk
+          retention-days: 14
