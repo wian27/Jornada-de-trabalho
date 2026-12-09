@@ -1,0 +1,115 @@
+package br.com.wsdevtech.jornada
+
+import android.Manifest
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.Service
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.location.Location
+import android.location.LocationListener
+import android.location.LocationManager
+import android.os.Build
+import android.os.Bundle
+import android.os.IBinder
+import android.os.PowerManager
+import android.os.SystemClock
+import org.json.JSONArray
+import org.json.JSONObject
+
+class TrackingService : Service(), LocationListener {
+    companion object {
+        const val ACTION_START = "br.com.wsdevtech.jornada.START"
+        const val PREFS = "jornada_native_gps"
+        const val QUEUE = "fixes"
+        private const val CHANNEL = "jornada_tracking"
+        private const val NOTIFICATION_ID = 701
+        private const val MAX_FIXES = 20000
+    }
+
+    private lateinit var locationManager: LocationManager
+    private var wakeLock: PowerManager.WakeLock? = null
+    private var lastNotificationAt = 0L
+
+    override fun onCreate() {
+        super.onCreate()
+        createChannel()
+        startForeground(NOTIFICATION_ID, notification("Aguardando sinal do GPS"))
+        val power = getSystemService(Context.POWER_SERVICE) as PowerManager
+        wakeLock = power.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "Jornada:GPS").apply {
+            setReferenceCounted(false)
+            acquire(12 * 60 * 60 * 1000L)
+        }
+        locationManager = getSystemService(Context.LOCATION_SERVICE) as LocationManager
+        beginUpdates()
+    }
+
+    private fun beginUpdates() {
+        val fine = checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
+        val coarse = checkSelfPermission(Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
+        if (!fine && !coarse) { stopSelf(); return }
+        try {
+            val provider = if (fine && locationManager.isProviderEnabled(LocationManager.GPS_PROVIDER))
+                LocationManager.GPS_PROVIDER else LocationManager.NETWORK_PROVIDER
+            locationManager.requestLocationUpdates(provider, 2000L, 0f, this, android.os.Looper.getMainLooper())
+        } catch (_: SecurityException) { stopSelf() }
+        catch (_: IllegalArgumentException) { stopSelf() }
+    }
+
+    override fun onLocationChanged(location: Location) {
+        if (location.accuracy > 100f) return
+        val item = JSONObject()
+            .put("t", location.time)
+            .put("a", location.latitude)
+            .put("o", location.longitude)
+            .put("c", location.accuracy.toDouble())
+            .put("v", if (location.hasSpeed()) location.speed.toDouble() else JSONObject.NULL)
+        val prefs = getSharedPreferences(PREFS, MODE_PRIVATE)
+        synchronized(QUEUE.intern()) {
+            val queue = try { JSONArray(prefs.getString(QUEUE, "[]")) } catch (_: Exception) { JSONArray() }
+            queue.put(item)
+            val trimmed = JSONArray()
+            for (i in maxOf(0, queue.length() - MAX_FIXES) until queue.length()) trimmed.put(queue.getJSONObject(i))
+            prefs.edit().putString(QUEUE, trimmed.toString()).apply()
+        }
+        if (SystemClock.elapsedRealtime() - lastNotificationAt > 30000) {
+            lastNotificationAt = SystemClock.elapsedRealtime()
+            val speed = if (location.hasSpeed()) " · ${(location.speed * 3.6).toInt()} km/h" else ""
+            (getSystemService(NOTIFICATION_SERVICE) as NotificationManager)
+                .notify(NOTIFICATION_ID, notification("GPS ativo$speed · jornada sendo registrada"))
+        }
+    }
+
+    private fun createChannel() {
+        if (Build.VERSION.SDK_INT >= 26) {
+            val channel = NotificationChannel(CHANNEL, "Jornada e GPS", NotificationManager.IMPORTANCE_LOW)
+            channel.description = "Notificação contínua durante o registro da jornada"
+            (getSystemService(NOTIFICATION_SERVICE) as NotificationManager).createNotificationChannel(channel)
+        }
+    }
+
+    private fun notification(text: String): Notification {
+        val builder = if (Build.VERSION.SDK_INT >= 26) Notification.Builder(this, CHANNEL) else Notification.Builder(this)
+        return builder.setContentTitle("Jornada na Estrada")
+            .setContentText(text)
+            .setSmallIcon(android.R.drawable.ic_menu_mylocation)
+            .setOngoing(true)
+            .setCategory(Notification.CATEGORY_SERVICE)
+            .build()
+    }
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int = START_STICKY
+    override fun onBind(intent: Intent?): IBinder? = null
+    override fun onProviderEnabled(provider: String) {}
+    override fun onProviderDisabled(provider: String) {}
+    @Deprecated("Deprecated in Android") override fun onStatusChanged(provider: String?, status: Int, extras: Bundle?) {}
+
+    override fun onDestroy() {
+        try { locationManager.removeUpdates(this) } catch (_: Exception) { }
+        if (wakeLock?.isHeld == true) wakeLock?.release()
+        wakeLock = null
+        super.onDestroy()
+    }
+}
