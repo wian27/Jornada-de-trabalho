@@ -170,9 +170,12 @@ function render() {
   const metrics = latest.metrics ?? {};
   const active = latest.active;
   const current = active?.segments?.at(-1);
-  txt("cycle", time(metrics.drive));
+  txt("cycle", time(metrics.cycle ?? metrics.drive));
   txt("moving", time(metrics.moving));
   txt("stopped", time(metrics.stopped));
+  const lastPause = [...(active?.segments ?? [])].reverse().find((item) => item.type === "stopped" && item.category === "break");
+  txt("rest", time(lastPause ? (lastPause.end ?? Date.now()) - lastPause.start : 0));
+  $("restLabel").textContent = lastPause && !lastPause.end ? "Pausa atual" : "Última pausa";
   txt("gps", latest.running ? "GPS monitorando" : latest.wanted ? "GPS aguardando" : "GPS desligado");
   txt("gpsToggle", latest.wanted ? "Desativar GPS" : "Ativar GPS");
   $("retryGps").hidden = !latest.wanted || latest.running;

@@ -17,11 +17,17 @@ function segment(type, start) {
 }
 
 function metrics(shift, at) {
-  const counts = { moving: 0, stopped: 0, gap: 0, rest: 0, drive: state.drive ?? 0, reset: false };
+  const counts = { moving: 0, stopped: 0, gap: 0, rest: 0, drive: state.drive ?? 0,
+    cycle: state.cycleDrive ?? state.drive ?? 0, reset: false };
   for (const item of shift?.segments ?? []) {
-    const duration = Math.max(0, (item.end ?? at) - item.start);
+    const end = item.end ?? at;
+    const duration = Math.max(0, end - item.start);
     counts[item.type] += duration;
-    if (item.type === "moving") counts.drive += duration;
+    if (item.type === "moving") {
+      counts.drive += duration;
+      const cycleStart = state.cycleStartedAt ?? item.start;
+      counts.cycle += Math.max(0, end - Math.max(item.start, cycleStart));
+    }
     if (item.type === "stopped" && item.category === "break") {
       counts.rest += duration;
       if (duration >= 30 * MINUTE) { counts.drive = 0; counts.reset = true; }
@@ -134,12 +140,18 @@ window.AndroidJornada = {
     state.active.end = at;
     state.active.metrics = metrics(state.active, at);
     state.drive = state.active.metrics.drive;
+    state.cycleDrive = state.active.metrics.cycle;
     (state.pending ??= []).push(state.active);
     delete state.active;
     save();
   },
   pause(id) {
-    if (owner === id && current()?.type === "stopped") { current().category = "break"; save(); }
+    if (owner === id && current()?.type === "stopped" && current().category !== "break") {
+      current().category = "break";
+      state.cycleDrive = 0;
+      state.cycleStartedAt = now();
+      save();
+    }
   },
   synced(id, shift) {
     if (owner === id) { state.pending = state.pending?.filter((row) => row.id !== shift); save(); }
