@@ -87,8 +87,20 @@ function sample(fix) {
       anchor = { at, coords };
     }
   }
-  const observed = !Number.isFinite(speed) ? null : speed >= 8 / 3.6 ? "moving" :
-    speed <= 3 / 3.6 ? "stopped" : null;
+  let activity = null;
+  if (window.AndroidJornadaNative?.activityState) {
+    try { activity = JSON.parse(window.AndroidJornadaNative.activityState() || "{}"); } catch {}
+  }
+  const activityRecent = activity && Number.isFinite(activity.at) && now() - activity.at <= 20000;
+  const reliableActivity = activityRecent && (activity.confidence ?? 0) >= 60;
+  const walking = reliableActivity && (activity.kind === "walking" || activity.kind === "on_foot");
+  const inVehicle = reliableActivity && activity.kind === "vehicle";
+  // Caminhada reconhecida pelo Android não pode iniciar nem somar tempo de direção.
+  // A confirmação de veículo permite contar trânsito lento; sem classificação confiável,
+  // a velocidade mínima de veículo reduz falsos movimentos causados por caminhada/GPS.
+  const observed = walking ? "stopped" : !Number.isFinite(speed) ? null :
+    inVehicle ? (speed >= 3 / 3.6 ? "moving" : speed <= 1 / 3.6 ? "stopped" : null) :
+    speed >= 12 / 3.6 ? "moving" : speed <= 3 / 3.6 ? "stopped" : null;
   let change;
   if (!observed || observed === motion) candidate = null;
   else {
