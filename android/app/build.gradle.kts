@@ -1,3 +1,5 @@
+import java.io.ByteArrayOutputStream
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
@@ -39,7 +41,7 @@ val generateAlertSound by tasks.registering {
         val sampleRate = 16000
         val sampleCount = sampleRate * 12 / 10
         val dataSize = sampleCount * 2
-        val wav = java.io.ByteArrayOutputStream()
+        val wav = ByteArrayOutputStream()
         fun ascii(value: String) { wav.write(value.toByteArray(Charsets.US_ASCII)) }
         fun little(value: Int, count: Int) {
             for (index in 0 until count) wav.write((value ushr (index * 8)) and 0xff)
