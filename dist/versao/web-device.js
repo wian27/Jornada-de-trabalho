@@ -68,6 +68,19 @@ function stop() {
   gap();
 }
 
+function qualifyPause(at) {
+  const stop = current();
+  if (!state.active || stop?.type !== "stopped" || stop.category === "resume-pending" || stop.qualified30) return;
+  const qualifiedAt = stop.start + 30 * MINUTE;
+  if (at < qualifiedAt) return;
+  stop.category = "break";
+  stop.qualified30 = true;
+  state.drive = 0;
+  state.cycleDrive = 0;
+  state.cycleStartedAt = qualifiedAt;
+  addEvent("auto-pause", qualifiedAt);
+}
+
 function sample(fix) {
   const at = Math.min(fix.timestamp, now());
   const coords = fix.coords;
@@ -123,6 +136,7 @@ function sample(fix) {
     segment(change.type, change.at);
   }
   state.last = at;
+  qualifyPause(at);
   message = "";
   save();
 }
@@ -191,8 +205,6 @@ window.AndroidJornada = {
   pause(id) {
     if (owner === id && current()?.type === "stopped" && current().category !== "break") {
       current().category = "break";
-      state.cycleDrive = 0;
-      state.cycleStartedAt = now();
       addEvent("pause");
       save();
     }
