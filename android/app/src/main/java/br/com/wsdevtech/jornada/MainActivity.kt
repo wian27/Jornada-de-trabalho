@@ -14,6 +14,7 @@ import android.webkit.JavascriptInterface
 import android.webkit.WebChromeClient
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import org.json.JSONObject
 import androidx.webkit.WebViewAssetLoader
 
 class MainActivity : Activity() {
@@ -53,6 +54,7 @@ class MainActivity : Activity() {
     private fun requestTrackingPermissions() {
         startAfterPermission = true
         val permissions = mutableListOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION)
+        if (Build.VERSION.SDK_INT >= 29) permissions += Manifest.permission.ACTIVITY_RECOGNITION
         if (Build.VERSION.SDK_INT >= 33) permissions += Manifest.permission.POST_NOTIFICATIONS
         requestPermissions(permissions.distinct().toTypedArray(), 701)
     }
@@ -82,6 +84,15 @@ class MainActivity : Activity() {
         @JavascriptInterface fun stopTracking() {
             stopService(Intent(this@MainActivity, TrackingService::class.java))
         }
+
+        @JavascriptInterface fun activityState(): String =
+            getSharedPreferences(ActivityRecognitionReceiver.PREFS, MODE_PRIVATE).run {
+                JSONObject()
+                    .put("kind", getString(ActivityRecognitionReceiver.KIND, "unknown"))
+                    .put("at", getLong(ActivityRecognitionReceiver.AT, 0L))
+                    .put("confidence", getInt(ActivityRecognitionReceiver.CONFIDENCE, 0))
+                    .toString()
+            }
 
         @JavascriptInterface fun drainFixes(): String =
             getSharedPreferences(TrackingService.PREFS, MODE_PRIVATE).run {
