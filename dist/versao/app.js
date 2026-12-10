@@ -163,7 +163,7 @@ function renderHistory(shifts) {
     row.append(summary, desc, intervals);
     if (shift.events?.length) {
       const audit=document.createElement("ul"); audit.className="activity-history";
-      const names={"gps-on":"GPS ligado","gps-off":"GPS desligado",start:"Início da jornada",pause:"Pausa confirmada","manual-resume":"Retomada manual","auto-resume":"Retomada detectada pelo GPS",finish:"Jornada encerrada"};
+      const names={"gps-on":"GPS ligado","gps-off":"GPS desligado",start:"Início da jornada",pause:"Pausa confirmada","auto-pause":"Pausa de 30 min reconhecida automaticamente","manual-resume":"Retomada manual","auto-resume":"Retomada detectada pelo GPS",finish:"Jornada encerrada"};
       for(const item of [...shift.events].sort((a,b)=>a.at-b.at)){const line=document.createElement("li");line.textContent=`${names[item.kind] ?? "Ação registrada"} · ${date.format(item.at)}`;audit.append(line);}
       record.append(audit);
     }
@@ -176,7 +176,7 @@ function renderActivity() {
   list.replaceChildren();
   const activityShift = latest.active ?? [...(latest.pending ?? []), ...readyLocal, ...cloud].sort((a,b)=>b.start-a.start)[0];
   const events = [...(activityShift?.events ?? latest.events ?? [])].sort((a,b)=>a.at-b.at);
-  const labels = { "gps-on":"GPS ligado", "gps-off":"GPS desligado", start:"Início da jornada detectado pelo GPS", pause:"Pausa confirmada", "manual-resume":"Retomada marcada pelo motorista", "auto-resume":"Retomada detectada pelo GPS", finish:"Jornada encerrada" };
+  const labels = { "gps-on":"GPS ligado", "gps-off":"GPS desligado", start:"Início da jornada detectado pelo GPS", pause:"Pausa confirmada", "auto-pause":"Pausa de 30 min reconhecida automaticamente", "manual-resume":"Retomada marcada pelo motorista", "auto-resume":"Retomada detectada pelo GPS", finish:"Jornada encerrada" };
   if (!events.length) {
     const empty=document.createElement("li"); empty.textContent="Os registros aparecerão quando você iniciar a jornada."; list.append(empty);
   } else for (const item of events) {
@@ -211,24 +211,16 @@ function render() {
   txt("moving", time(metrics.moving));
   txt("stopped", time(metrics.stopped));
   const segments = active?.segments ?? [];
-  const pauseItems = [...segments].reverse();
-  let pauseIndex = pauseItems.findIndex((item) => (item.type === "stopped" || item.type === "gap") && item.category === "break");
-  let segmentPause = 0, pauseOngoing = false;
-  if (pauseIndex >= 0) {
-    const lastSegmentIndex = segments.length - 1 - pauseIndex;
-    let startIndex = lastSegmentIndex;
-    while (startIndex > 0 && (segments[startIndex - 1].type === "stopped" || segments[startIndex - 1].type === "gap") &&
-           segments[startIndex - 1].category === "break") startIndex--;
-    segmentPause = segments.slice(startIndex, lastSegmentIndex + 1)
-      .reduce((sum, item) => sum + Math.max(0, (item.end ?? Date.now()) - item.start), 0);
-    pauseOngoing = segments.at(-1)?.category === "break" && segments.at(-1)?.end == null;
+  let currentPause = 0;
+  for (let i = segments.length - 1; i >= 0; i--) {
+    const item = segments[i];
+    const isStopped = item.type === "stopped" && item.category !== "resume-pending";
+    const isGpsGapDuringStop = item.type === "gap" && item.category !== "moving";
+    if (!isStopped && !isGpsGapDuringStop) break;
+    currentPause += Math.max(0, (item.end ?? Date.now()) - item.start);
   }
-  const pauseEvent = [...(active?.events ?? [])].reverse().find((item) => item.kind === "pause");
-  const resumeEvent = pauseEvent && (active?.events ?? []).find((item) =>
-    (item.kind === "manual-resume" || item.kind === "auto-resume") && item.at >= pauseEvent.at);
-  const eventPause = pauseEvent ? Math.max(0, (resumeEvent?.at ?? Date.now()) - pauseEvent.at) : 0;
-  txt("rest", time(Math.max(segmentPause, eventPause)));
-  $("restLabel").textContent = pauseOngoing || (pauseEvent && !resumeEvent) ? "Pausa atual" : "Última pausa";
+  txt("rest", time(currentPause));
+  $("restLabel").textContent = "Pausa atual";
   renderActivity();
   txt("gps", latest.running ? "GPS monitorando" : latest.wanted ? "GPS aguardando" : "GPS desligado");
   txt("gpsToggle", latest.wanted ? "Desativar GPS" : "Iniciar jornada");
@@ -243,8 +235,8 @@ function render() {
     drive >= 300 * 60000 ? "Faltam até 30 min para 5h30. Procure um local seguro." :
     drive >= 270 * 60000 ? "Falta até 1h para 5h30. Planeje a parada." : "";
   txt("hint", latest.message || (gap ? "GPS sem confirmação. A lacuna fica no histórico." :
-    stopped && current.category === "break" ? "Pausa registrada. O contador reinicia após 30 min com a parada confirmada." :
-    alert || (stopped ? "Parado. Confirme a pausa se você iniciou um descanso." :
+    stopped && current.category === "break" ? "Pausa de 30 min reconhecida. Direção desde a pausa reiniciada automaticamente." :
+    alert || (stopped ? "Parada atual. Ao completar 30 min, Direção desde a pausa será reiniciada." :
     active ? "Em movimento" : "O registro começa quando o GPS confirma movimento.")));
   if (!isAndroid && alert && reachedWebAlert !== alert && latest.running) {
     reachedWebAlert = alert;
