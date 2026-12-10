@@ -9,6 +9,8 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.location.Location
+import android.media.AudioAttributes
+import android.net.Uri
 import android.location.LocationListener
 import android.location.LocationManager
 import android.os.Build
@@ -27,7 +29,7 @@ class TrackingService : Service(), LocationListener {
         const val PREFS = "jornada_native_gps"
         const val QUEUE = "fixes"
         private const val CHANNEL = "jornada_tracking"
-        const val ALERT_CHANNEL = "jornada_drive_alerts"
+        const val ALERT_CHANNEL = "jornada_drive_alerts_v2"
         const val ALERT_NOTIFICATION_ID = 702
         private const val NOTIFICATION_ID = 701
         private const val MAX_FIXES = 20000
@@ -104,6 +106,13 @@ class TrackingService : Service(), LocationListener {
             channel.description = "Notificação contínua durante o registro da jornada"
             val alerts = NotificationChannel(ALERT_CHANNEL, "Avisos de direção", NotificationManager.IMPORTANCE_HIGH)
             alerts.description = "Avisos antes e ao atingir 5h30 de direção registrada"
+            alerts.setSound(
+                Uri.parse("android.resource://" + packageName + "/" + R.raw.jornada_alerta),
+                AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_NOTIFICATION)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                    .build()
+            )
             alerts.enableVibration(true)
             alerts.vibrationPattern = longArrayOf(0, 350, 200, 350)
             (getSystemService(NOTIFICATION_SERVICE) as NotificationManager).apply {
