@@ -118,8 +118,8 @@ val packageWebApp by tasks.registering {
         val page = target.resolve("index.html")
         var html = page.readText()
         html = html.replace(
-            "<div><span>Parado na jornada</span><strong id=\"stopped\">00:00</strong></div>\n</div>\n<p id=\"hint\"",
-            "<div><span>Parado na jornada</span><strong id=\"stopped\">00:00:00</strong></div>\n<div><span>Tempo total da viagem</span><strong id=\"elapsed\">00:00:00</strong></div>\n</div>\n<p id=\"hint\""
+            "<div><span id=\"restLabel\">Última pausa</span><strong id=\"rest\">00:00</strong></div>\n</div>\n<p id=\"hint\"",
+            "<div><span id=\"restLabel\">Última pausa</span><strong id=\"rest\">00:00:00</strong></div>\n<div><span>Tempo total da viagem</span><strong id=\"elapsed\">00:00:00</strong></div>\n</div>\n<p id=\"hint\""
         )
         check(html.contains("id=\"elapsed\"")) { "Falha ao incluir o cronômetro total na tela." }
         html = html.replace(
