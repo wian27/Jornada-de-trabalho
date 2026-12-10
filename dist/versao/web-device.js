@@ -9,6 +9,11 @@ const save = () => { if (owner) localStorage.setItem(key(owner), JSON.stringify(
 const now = () => Date.now();
 const current = () => state.active?.segments.at(-1);
 
+function addEvent(kind, at = now()) {
+  const target = state.active ? (state.active.events ??= []) : (state.events ??= []);
+  target.push({ kind, at });
+}
+
 function segment(type, start) {
   const last = current();
   if (last?.type === type) return;
@@ -20,13 +25,12 @@ function metrics(shift, at) {
   const counts = { moving: 0, stopped: 0, gap: 0, rest: 0, drive: state.drive ?? 0,
     cycle: state.cycleDrive ?? state.drive ?? 0, reset: false };
   for (const item of shift?.segments ?? []) {
-    const end = item.end ?? at;
-    const duration = Math.max(0, end - item.start);
+    const duration = Math.max(0, (item.end ?? at) - item.start);
     counts[item.type] += duration;
+    if (item.type === "moving") counts.drive += duration;
     if (item.type === "moving") {
-      counts.drive += duration;
       const cycleStart = state.cycleStartedAt ?? item.start;
-      counts.cycle += Math.max(0, end - Math.max(item.start, cycleStart));
+      counts.cycle += Math.max(0, (item.end ?? at) - Math.max(item.start, cycleStart));
     }
     if (item.type === "stopped" && item.category === "break") {
       counts.rest += duration;
@@ -80,9 +84,15 @@ function sample(fix) {
   }
   if (change?.type === "stopped") state.wait = false;
   if (!state.active && change?.type === "moving" && !state.wait) {
-    state.active = { id: crypto.randomUUID(), start: change.at, segments: [] };
+    state.active = { id: crypto.randomUUID(), start: change.at, segments: [], events: state.events ?? [] };
+    state.events = [];
+    addEvent("start", change.at);
   }
-  if (state.active && change) segment(change.type, change.at);
+  if (state.active && change) {
+    const previousSegment = current();
+    if (change.type === "moving" && (previousSegment?.type === "gap" || previousSegment?.category === "break")) addEvent("auto-resume", change.at);
+    segment(change.type, change.at);
+  }
   state.last = at;
   message = "";
   save();
@@ -122,10 +132,12 @@ window.AndroidJornada = {
   snapshot(id) {
     if (owner !== id) return "{}";
     return JSON.stringify({ wanted: state.wanted, running: watch !== null, active: state.active,
+      events: state.active?.events ?? state.pending?.[0]?.events ?? state.events ?? [],
       metrics: metrics(state.active, state.last), pending: state.pending, message });
   },
   tracking(id, enabled) {
     if (owner !== id) return;
+    if (state.wanted !== enabled) addEvent(enabled ? "gps-on" : "gps-off");
     state.wanted = enabled;
     message = "";
     save();
@@ -141,7 +153,9 @@ window.AndroidJornada = {
     state.active.metrics = metrics(state.active, at);
     state.drive = state.active.metrics.drive;
     state.cycleDrive = state.active.metrics.cycle;
+    addEvent("finish", at);
     (state.pending ??= []).push(state.active);
+    state.events = [];
     delete state.active;
     save();
   },
@@ -150,8 +164,17 @@ window.AndroidJornada = {
       current().category = "break";
       state.cycleDrive = 0;
       state.cycleStartedAt = now();
+      addEvent("pause");
       save();
     }
+  },
+  resume(id) {
+    if (owner !== id || current()?.type !== "stopped" || current().category !== "break") return;
+    const at = now();
+    current().end = Math.max(current().start, at);
+    state.active.segments.push({ type: "stopped", start: at, category: "resume-pending" });
+    addEvent("manual-resume", at);
+    save();
   },
   synced(id, shift) {
     if (owner === id) { state.pending = state.pending?.filter((row) => row.id !== shift); save(); }

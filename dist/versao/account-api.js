@@ -139,6 +139,7 @@ export async function saveShift(config, userId, idToken, shift) {
     started_at: new Date(shift.start).toISOString(),
     ended_at: new Date(shift.end).toISOString(),
     segments: shift.segments ?? [],
+    events: shift.events ?? [],
     metrics: shift.metrics ?? {}
   };
   await request(name, { method: "PATCH", token: idToken, body: { fields: encodeValue(fields).mapValue.fields } });

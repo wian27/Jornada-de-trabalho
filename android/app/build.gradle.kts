@@ -51,7 +51,11 @@ val packageWebApp by tasks.registering {
         js = js.replace("now() - at > GPS_GAP", "now() - at > (window.AndroidJornadaNative ? 86400000 : GPS_GAP)")
         js = js.replace(
             "const duration = Math.max(0, (item.end ?? at) - item.start);\n    counts[item.type] += duration;\n    if (item.type === \"moving\") counts.drive += duration;",
-            "const duration = Math.max(0, (item.end ?? at) - item.start);\n    if (item.type === \"gap\") {\n      counts.gap += duration;\n      const carried = item.category === \"moving\" ? \"moving\" : \"stopped\";\n      counts[carried] += duration;\n      if (carried === \"moving\") counts.drive += duration;\n    } else {\n      counts[item.type] += duration;\n      if (item.type === \"moving\") counts.drive += duration;\n    }"
+            "const duration = Math.max(0, (item.end ?? at) - item.start);\n    if (item.type === \"gap\") {\n      counts.gap += duration;\n      const carried = item.category === \"moving\" ? \"moving\" : \"stopped\";\n      counts[carried] += duration;\n      if (carried === \"moving\") {
+        counts.drive += duration;
+        const cycleStart = state.cycleStartedAt ?? item.start;
+        counts.cycle += Math.max(0, (item.end ?? at) - Math.max(item.start, cycleStart));
+      }\n    } else {\n      counts[item.type] += duration;\n      if (item.type === \"moving\") counts.drive += duration;\n    }"
         )
         js = js.replace(
             "if (state.active && state.last) { segment(\"gap\", state.last); save(); }",

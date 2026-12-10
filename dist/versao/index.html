@@ -41,7 +41,13 @@
 <div><span id="restLabel">Última pausa</span><strong id="rest">00:00</strong></div>
 </div>
 <p id="hint" role="status"></p>
-<div class="actions"><button class="primary" id="gpsToggle">Ativar GPS</button><button id="retryGps" hidden>Tentar novamente</button><button id="finish" disabled>Encerrar jornada</button><button id="break" disabled>Confirmar pausa</button></div>
+<div class="actions"><button class="primary" id="gpsToggle">Iniciar jornada</button><button id="retryGps" hidden>Tentar novamente</button><button id="finish" disabled>Encerrar jornada</button><button id="break" disabled>Confirmar pausa</button><button id="resume" disabled>Retomar jornada</button></div>
+</section>
+<section class="panel activity" aria-labelledby="activityTitle">
+<h2 id="activityTitle">Registro da jornada</h2>
+<ul id="activityLog" class="activity-log" aria-live="polite"></ul>
+<div class="activity-totals"><div><span>Horas trabalhadas</span><strong id="activityWork">00:00</strong></div><div><span>Horas de descanso</span><strong id="activityRest">00:00</strong></div></div>
+<p class="activity-note">Totais calculados pelo GPS e pelas pausas confirmadas. Paradas sem pausa confirmada entram como tempo trabalhado.</p>
 </section>
 <p id="gpsNotice"></p>
 <p id="notificationNotice" hidden>Ative as notificações nas configurações do Android para ouvir os avisos de descanso. <button class="link" id="notificationSettings">Abrir configurações</button></p>

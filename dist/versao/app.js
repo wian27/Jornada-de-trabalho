@@ -159,9 +159,34 @@ function renderHistory(shifts) {
       $("calculator").requestSubmit();
       $("result").scrollIntoView({ block: "nearest" });
     };
-    row.append(summary, desc, intervals, use);
-    list.append(row);
+    row.append(summary, desc, intervals);
+    if (shift.events?.length) {
+      const audit=document.createElement("ul"); audit.className="activity-history";
+      const names={"gps-on":"GPS ligado","gps-off":"GPS desligado",start:"Início da jornada",pause:"Pausa confirmada","manual-resume":"Retomada manual","auto-resume":"Retomada detectada pelo GPS",finish:"Jornada encerrada"};
+      for(const item of [...shift.events].sort((a,b)=>a.at-b.at)){const line=document.createElement("li");line.textContent=`${names[item.kind] ?? "Ação registrada"} · ${date.format(item.at)}`;audit.append(line);}
+      record.append(audit);
+    }
+    row.append(use); list.append(row);
   }
+}
+
+function renderActivity() {
+  const list = $("activityLog");
+  list.replaceChildren();
+  const events = [...(latest.events ?? [])].sort((a,b)=>a.at-b.at);
+  const labels = { "gps-on":"GPS ligado", "gps-off":"GPS desligado", start:"Início da jornada detectado pelo GPS", pause:"Pausa confirmada", "manual-resume":"Retomada marcada pelo motorista", "auto-resume":"Retomada detectada pelo GPS", finish:"Jornada encerrada" };
+  if (!events.length) {
+    const empty=document.createElement("li"); empty.textContent="Os registros aparecerão quando você iniciar a jornada."; list.append(empty);
+  } else for (const item of events) {
+    const row=document.createElement("li"), label=document.createElement("span"), at=document.createElement("time");
+    label.textContent=labels[item.kind] ?? "Ação registrada";
+    at.dateTime=new Date(item.at).toISOString();
+    at.textContent=new Intl.DateTimeFormat("pt-BR",{hour:"2-digit",minute:"2-digit"}).format(item.at);
+    row.append(label,at); list.append(row);
+  }
+  const metrics=latest.metrics ?? {}, rest=Math.max(0,metrics.rest ?? 0);
+  txt("activityWork",time(Math.max(0,(metrics.moving ?? 0)+(metrics.stopped ?? 0)-rest)));
+  txt("activityRest",time(rest));
 }
 
 function render() {
@@ -176,11 +201,13 @@ function render() {
   const lastPause = [...(active?.segments ?? [])].reverse().find((item) => item.type === "stopped" && item.category === "break");
   txt("rest", time(lastPause ? (lastPause.end ?? Date.now()) - lastPause.start : 0));
   $("restLabel").textContent = lastPause && !lastPause.end ? "Pausa atual" : "Última pausa";
+  renderActivity();
   txt("gps", latest.running ? "GPS monitorando" : latest.wanted ? "GPS aguardando" : "GPS desligado");
-  txt("gpsToggle", latest.wanted ? "Desativar GPS" : "Ativar GPS");
+  txt("gpsToggle", latest.wanted ? "Desativar GPS" : "Iniciar jornada");
   $("retryGps").hidden = !latest.wanted || latest.running;
   $("finish").disabled = !active;
   $("break").disabled = !latest.running || current?.type !== "stopped" || current.category === "break";
+  $("resume").disabled = !latest.running || current?.type !== "stopped" || current.category !== "break";
   const stopped = current?.type === "stopped";
   const gap = current?.type === "gap";
   const drive = metrics.drive ?? 0;
@@ -250,6 +277,7 @@ $("finish").onclick = () => {
   setTimeout(() => { if (session?.user.id === id) { render(); void sync(); } }, 400);
 };
 $("break").onclick = () => device.pause(session.user.id);
+$("resume").onclick = () => device.resume(session.user.id);
 $("notificationSettings").onclick = () => device.notificationSettings?.();
 $("syncButton").onclick = sync;
 $("logout").onclick = async () => {
