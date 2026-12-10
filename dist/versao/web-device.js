@@ -36,12 +36,29 @@ function metrics(shift, at) {
       counts.rest += duration;
       if (duration >= 30 * MINUTE) { counts.drive = 0; counts.reset = true; }
     }
+    if (item.type === "gap" && item.category === "break") counts.rest += duration;
   }
+  let pauseStart = null, eventRest = 0;
+  for (const item of [...(shift?.events ?? [])].sort((a, b) => a.at - b.at)) {
+    if (item.kind === "pause") pauseStart = item.at;
+    else if (pauseStart !== null && (item.kind === "manual-resume" || item.kind === "auto-resume")) {
+      eventRest += Math.max(0, item.at - pauseStart);
+      pauseStart = null;
+    }
+  }
+  if (pauseStart !== null) eventRest += Math.max(0, (shift?.end ?? at) - pauseStart);
+  counts.rest = Math.max(counts.rest, eventRest);
   return counts;
 }
 
 function gap() {
-  if (state.active && state.last) { segment("gap", state.last); save(); }
+  if (state.active && state.last) {
+    const last = current();
+    const carried = last?.category === "break" ? "break" : (motion ?? (last?.type === "moving" ? "moving" : "stopped"));
+    segment("gap", state.last);
+    if (current()?.type === "gap" && !current().category) current().category = carried;
+    save();
+  }
   previous = anchor = candidate = motion = null;
 }
 

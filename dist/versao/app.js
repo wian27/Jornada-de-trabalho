@@ -147,6 +147,7 @@ function renderHistory(shifts) {
     for (const item of shift.segments ?? []) {
       const line = document.createElement("li");
       const title = item.type === "moving" ? "Em movimento" :
+        item.type === "gap" && item.category === "break" ? "Pausa confirmada · GPS sem sinal" :
         item.type === "gap" ? "GPS sem confirmação" : item.category === "break" ? "Pausa confirmada" : "Parada";
       line.textContent = `${title} · ${date.format(item.start)} → ${date.format(item.end)}`;
       intervals.append(line);
@@ -186,7 +187,16 @@ function renderActivity() {
     row.append(label,at); list.append(row);
   }
   const metrics=latest.active ? latest.metrics ?? {} : activityShift?.metrics ?? latest.metrics ?? {};
-  const rest=Math.max(0,metrics.rest ?? 0);
+  const eventItems = activityShift?.events ?? latest.events ?? [];
+  let pauseStart = null, eventRest = 0;
+  for (const item of [...eventItems].sort((a,b)=>a.at-b.at)) {
+    if (item.kind === "pause") pauseStart = item.at;
+    else if (pauseStart !== null && (item.kind === "manual-resume" || item.kind === "auto-resume")) {
+      eventRest += Math.max(0,item.at-pauseStart); pauseStart = null;
+    }
+  }
+  if (pauseStart !== null) eventRest += Math.max(0,(activityShift?.end ?? Date.now())-pauseStart);
+  const rest=Math.max(0,metrics.rest ?? 0,eventRest);
   txt("activityWork",time(Math.max(0,(metrics.moving ?? 0)+(metrics.stopped ?? 0)-rest)));
   txt("activityRest",time(rest));
 }
@@ -200,9 +210,25 @@ function render() {
   txt("cycle", time(metrics.cycle ?? metrics.drive));
   txt("moving", time(metrics.moving));
   txt("stopped", time(metrics.stopped));
-  const lastPause = [...(active?.segments ?? [])].reverse().find((item) => item.type === "stopped" && item.category === "break");
-  txt("rest", time(lastPause ? (lastPause.end ?? Date.now()) - lastPause.start : 0));
-  $("restLabel").textContent = lastPause && !lastPause.end ? "Pausa atual" : "Última pausa";
+  const segments = active?.segments ?? [];
+  const pauseItems = [...segments].reverse();
+  let pauseIndex = pauseItems.findIndex((item) => (item.type === "stopped" || item.type === "gap") && item.category === "break");
+  let segmentPause = 0, pauseOngoing = false;
+  if (pauseIndex >= 0) {
+    const lastSegmentIndex = segments.length - 1 - pauseIndex;
+    let startIndex = lastSegmentIndex;
+    while (startIndex > 0 && (segments[startIndex - 1].type === "stopped" || segments[startIndex - 1].type === "gap") &&
+           segments[startIndex - 1].category === "break") startIndex--;
+    segmentPause = segments.slice(startIndex, lastSegmentIndex + 1)
+      .reduce((sum, item) => sum + Math.max(0, (item.end ?? Date.now()) - item.start), 0);
+    pauseOngoing = segments.at(-1)?.category === "break" && segments.at(-1)?.end == null;
+  }
+  const pauseEvent = [...(active?.events ?? [])].reverse().find((item) => item.kind === "pause");
+  const resumeEvent = pauseEvent && (active?.events ?? []).find((item) =>
+    (item.kind === "manual-resume" || item.kind === "auto-resume") && item.at >= pauseEvent.at);
+  const eventPause = pauseEvent ? Math.max(0, (resumeEvent?.at ?? Date.now()) - pauseEvent.at) : 0;
+  txt("rest", time(Math.max(segmentPause, eventPause)));
+  $("restLabel").textContent = pauseOngoing || (pauseEvent && !resumeEvent) ? "Pausa atual" : "Última pausa";
   renderActivity();
   txt("gps", latest.running ? "GPS monitorando" : latest.wanted ? "GPS aguardando" : "GPS desligado");
   txt("gpsToggle", latest.wanted ? "Desativar GPS" : "Iniciar jornada");
@@ -304,19 +330,24 @@ $("deleteForm").onsubmit = async (event) => {
   } catch (error) { txt("accountStatus", error.message || "Não foi possível excluir a conta."); }
   finally { $("deletePassword").value = ""; accountBusy = false; }
 };
-$("calculator").onsubmit = (event) => {
-  event.preventDefault();
+function calculateSchedule() {
+  const form = $("calculator");
+  if (!form.reportValidity()) return;
   const start = new Date($("entry").value).getTime();
   const planned = start + ($("target").valueAsNumber + $("pauses").valueAsNumber) * 60000;
   const actual = $("actual").value ? new Date($("actual").value).getTime() : null;
-  $("result").hidden = false;
-  if (!Number.isFinite(start) || (actual !== null && (!Number.isFinite(actual) || actual < start))) {
-    txt("result", "Informe uma saída real igual ou posterior à entrada.");
+  const result = $("result");
+  result.hidden = false;
+  if (!Number.isFinite(start) || !Number.isFinite(planned) ||
+      (actual !== null && (!Number.isFinite(actual) || actual < start))) {
+    txt("result", "Confira os horários: a saída real deve ser igual ou posterior ao início.");
     return;
   }
   const returnAt = Math.ceil(((actual ?? planned) + $("rest").valueAsNumber * 3600000) / 60000) * 60000;
-  txt("result", `Saída prevista · ${date.format(planned)}\n${actual === null ? "Retorno estimado" : "Retorno pelo descanso informado"} · ${date.format(returnAt)}`);
-};
+  txt("result", `Saída planejada: ${date.format(planned)}\n${actual === null ? "Retorno estimado" : "Retorno após a saída real"}: ${date.format(returnAt)}\nDescanso entre jornadas aplicado: ${$("rest").valueAsNumber} h`);
+}
+$("calculator").addEventListener("submit", (event) => { event.preventDefault(); calculateSchedule(); });
+$("calculate").addEventListener("click", calculateSchedule);
 
 $("entry").value = localTime(Date.now());
 txt("gpsNotice", isAndroid ?

@@ -54,15 +54,16 @@
 <div class="columns">
 <section class="panel">
 <h2>Calcular saída e retorno</h2>
+<p class="calculator-help">Informe o início da jornada, a duração prevista e as pausas planejadas. A saída real é opcional: se preencher, o retorno será calculado a partir desse horário mais o descanso entre jornadas.</p>
 <form id="calculator">
-<label>Entrada<input id="entry" type="datetime-local" required></label>
+<label>Início da jornada<input id="entry" type="datetime-local" required></label>
 <div class="fields">
-<label>Jornada prevista (min)<input id="target" type="number" value="480" min="1" max="1440" required></label>
-<label>Pausas previstas (min)<input id="pauses" type="number" value="60" min="0" max="1440" required></label>
+<label>Trabalho previsto (min)<input id="target" type="number" value="480" min="1" max="1440" required></label>
+<label>Pausas planejadas (min)<input id="pauses" type="number" value="60" min="0" max="1440" required></label>
 </div>
 <label>Saída real <small>opcional</small><input id="actual" type="datetime-local" step="1"></label>
 <label>Descanso entre jornadas (h)<input id="rest" type="number" value="11" min=".5" max="168" step=".5" required></label>
-<button class="dark">Calcular horários</button>
+<button id="calculate" class="dark" type="button">Calcular horários</button>
 </form>
 <p id="result" class="result" role="status" hidden></p>
 </section>
