@@ -173,7 +173,8 @@ function renderHistory(shifts) {
 function renderActivity() {
   const list = $("activityLog");
   list.replaceChildren();
-  const events = [...(latest.events ?? [])].sort((a,b)=>a.at-b.at);
+  const activityShift = latest.active ?? [...(latest.pending ?? []), ...readyLocal, ...cloud].sort((a,b)=>b.start-a.start)[0];
+  const events = [...(activityShift?.events ?? latest.events ?? [])].sort((a,b)=>a.at-b.at);
   const labels = { "gps-on":"GPS ligado", "gps-off":"GPS desligado", start:"Início da jornada detectado pelo GPS", pause:"Pausa confirmada", "manual-resume":"Retomada marcada pelo motorista", "auto-resume":"Retomada detectada pelo GPS", finish:"Jornada encerrada" };
   if (!events.length) {
     const empty=document.createElement("li"); empty.textContent="Os registros aparecerão quando você iniciar a jornada."; list.append(empty);
@@ -184,7 +185,8 @@ function renderActivity() {
     at.textContent=new Intl.DateTimeFormat("pt-BR",{hour:"2-digit",minute:"2-digit"}).format(item.at);
     row.append(label,at); list.append(row);
   }
-  const metrics=latest.metrics ?? {}, rest=Math.max(0,metrics.rest ?? 0);
+  const metrics=latest.active ? latest.metrics ?? {} : activityShift?.metrics ?? latest.metrics ?? {};
+  const rest=Math.max(0,metrics.rest ?? 0);
   txt("activityWork",time(Math.max(0,(metrics.moving ?? 0)+(metrics.stopped ?? 0)-rest)));
   txt("activityRest",time(rest));
 }
