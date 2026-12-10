@@ -15,7 +15,9 @@ import android.os.Build
 import android.os.Bundle
 import android.os.IBinder
 import android.os.PowerManager
+import android.app.PendingIntent
 import android.os.SystemClock
+import com.google.android.gms.location.ActivityRecognition
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -34,6 +36,7 @@ class TrackingService : Service(), LocationListener {
     private lateinit var locationManager: LocationManager
     private var wakeLock: PowerManager.WakeLock? = null
     private var lastNotificationAt = 0L
+    private var activityPendingIntent: PendingIntent? = null
 
     override fun onCreate() {
         super.onCreate()
@@ -46,6 +49,7 @@ class TrackingService : Service(), LocationListener {
         }
         locationManager = getSystemService(Context.LOCATION_SERVICE) as LocationManager
         beginUpdates()
+        beginActivityRecognition()
     }
 
     private fun beginUpdates() {
@@ -84,6 +88,16 @@ class TrackingService : Service(), LocationListener {
         }
     }
 
+    private fun beginActivityRecognition() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q ||
+            checkSelfPermission(Manifest.permission.ACTIVITY_RECOGNITION) != PackageManager.PERMISSION_GRANTED) return
+        val intent = Intent(this, ActivityRecognitionReceiver::class.java).setAction(ActivityRecognitionReceiver.ACTION)
+        val flags = PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_MUTABLE
+        val pending = PendingIntent.getBroadcast(this, 702, intent, flags)
+        activityPendingIntent = pending
+        ActivityRecognition.getClient(this).requestActivityUpdates(5000L, pending)
+    }
+
     private fun createChannel() {
         if (Build.VERSION.SDK_INT >= 26) {
             val channel = NotificationChannel(CHANNEL, "Jornada e GPS", NotificationManager.IMPORTANCE_LOW)
@@ -117,6 +131,8 @@ class TrackingService : Service(), LocationListener {
 
     override fun onDestroy() {
         try { locationManager.removeUpdates(this) } catch (_: Exception) { }
+        activityPendingIntent?.let { ActivityRecognition.getClient(this).removeActivityUpdates(it) }
+        activityPendingIntent = null
         if (wakeLock?.isHeld == true) wakeLock?.release()
         wakeLock = null
         super.onDestroy()
