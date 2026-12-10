@@ -3,6 +3,8 @@ plugins {
     id("org.jetbrains.kotlin.android")
 }
 
+val generatedJornadaResources = layout.buildDirectory.dir("generated/jornadaResources")
+
 android {
     namespace = "br.com.wsdevtech.jornada"
     compileSdk = 36
@@ -17,16 +19,60 @@ android {
         applicationId = "br.com.wsdevtech.jornada.teste.alertas"
         minSdk = 26
         targetSdk = 35
-        versionCode = 2
-        versionName = "0.2-test"
+        versionCode = 3
+        versionName = "0.3-test"
     }
 
     sourceSets["main"].assets.srcDir(layout.buildDirectory.dir("generated/jornadaAssets"))
+    sourceSets["main"].res.srcDir(generatedJornadaResources)
 }
 
 dependencies {
     implementation("androidx.webkit:webkit:1.14.0")
     implementation("com.google.android.gms:play-services-location:21.3.0")
+}
+
+val generateAlertSound by tasks.registering {
+    val output = generatedJornadaResources.map { it.file("raw/jornada_alerta.wav") }
+    outputs.file(output)
+    doLast {
+        val sampleRate = 16000
+        val sampleCount = sampleRate * 12 / 10
+        val dataSize = sampleCount * 2
+        val wav = java.io.ByteArrayOutputStream()
+        fun ascii(value: String) { wav.write(value.toByteArray(Charsets.US_ASCII)) }
+        fun little(value: Int, count: Int) {
+            for (index in 0 until count) wav.write((value ushr (index * 8)) and 0xff)
+        }
+        ascii("RIFF"); little(36 + dataSize, 4); ascii("WAVE"); ascii("fmt ")
+        little(16, 4); little(1, 2); little(1, 2); little(sampleRate, 4)
+        little(sampleRate * 2, 4); little(2, 2); little(16, 2); ascii("data"); little(dataSize, 4)
+        for (index in 0 until sampleCount) {
+            val seconds = index.toDouble() / sampleRate
+            val toneStart = when {
+                seconds < 0.20 -> 0.0
+                seconds in 0.30..0.50 -> 0.30
+                seconds in 0.60..1.10 -> 0.60
+                else -> null
+            }
+            val frequency = when {
+                seconds < 0.20 -> 880.0
+                seconds in 0.30..0.50 -> 1174.66
+                seconds in 0.60..1.10 -> 880.0
+                else -> 0.0
+            }
+            val value = if (toneStart == null) 0 else {
+                val phase = seconds - toneStart
+                val duration = if (toneStart == 0.60) 0.50 else 0.20
+                val fade = minOf((phase / 0.012).coerceIn(0.0, 1.0), ((duration - phase) / 0.025).coerceIn(0.0, 1.0))
+                (Math.sin(2.0 * Math.PI * frequency * phase) * fade * 0.65 * Short.MAX_VALUE).toInt()
+            }
+            little(value, 2)
+        }
+        val file = output.get().asFile
+        file.parentFile.mkdirs()
+        file.writeBytes(wav.toByteArray())
+    }
 }
 
 val packageWebApp by tasks.registering {
@@ -119,8 +165,8 @@ val packageWebApp by tasks.registering {
         val page = target.resolve("index.html")
         var html = page.readText()
         html = html.replace(
-            "<div><span id=\"restLabel\">Última pausa</span><strong id=\"rest\">00:00</strong></div>\n</div>\n<p id=\"hint\"",
-            "<div><span id=\"restLabel\">Última pausa</span><strong id=\"rest\">00:00:00</strong></div>\n<div><span>Tempo total da viagem</span><strong id=\"elapsed\">00:00:00</strong></div>\n</div>\n<p id=\"hint\""
+            "<div><span id=\"restLabel\">Pausa atual</span><strong id=\"rest\">00:00</strong></div>\n</div>\n<p id=\"hint\"",
+            "<div><span id=\"restLabel\">Pausa atual</span><strong id=\"rest\">00:00:00</strong></div>\n<div><span>Tempo decorrido da jornada</span><strong id=\"elapsed\">00:00:00</strong></div>\n</div>\n<p id=\"hint\""
         )
         check(html.contains("id=\"elapsed\"")) { "Falha ao incluir o cronômetro total na tela." }
         html = html.replace(
@@ -140,4 +186,4 @@ val packageWebApp by tasks.registering {
     }
 }
 
-tasks.named("preBuild").configure { dependsOn(packageWebApp) }
+tasks.named("preBuild").configure { dependsOn(packageWebApp, generateAlertSound) }
