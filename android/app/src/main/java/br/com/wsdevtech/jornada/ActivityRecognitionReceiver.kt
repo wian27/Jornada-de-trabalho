@@ -4,6 +4,7 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import com.google.android.gms.location.ActivityRecognitionResult
+import com.google.android.gms.location.DetectedActivity
 
 class ActivityRecognitionReceiver : BroadcastReceiver() {
     companion object {
@@ -19,11 +20,11 @@ class ActivityRecognitionReceiver : BroadcastReceiver() {
         val result = ActivityRecognitionResult.extractResult(intent) ?: return
         val activity = result.mostProbableActivity
         val kind = when (activity.type) {
-            0 -> "vehicle" // IN_VEHICLE
-            1 -> "on_foot" // ON_FOOT
-            2 -> "walking" // WALKING
-            3 -> "bicycle" // ON_BICYCLE
-            5 -> "still" // STILL
+            DetectedActivity.IN_VEHICLE -> "vehicle"
+            DetectedActivity.ON_FOOT -> "on_foot"
+            DetectedActivity.WALKING -> "walking"
+            DetectedActivity.ON_BICYCLE -> "bicycle"
+            DetectedActivity.STILL -> "still"
             else -> "unknown"
         }
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
