@@ -173,18 +173,56 @@ function renderHistory(shifts) {
 
 function renderActivity() {
   const list = $("activityLog");
+  const resumeGroupExpanded = list.querySelector("details[data-auto-resume-group]")?.open ?? false;
   list.replaceChildren();
   const activityShift = latest.active ?? [...(latest.pending ?? []), ...readyLocal, ...cloud].sort((a,b)=>b.start-a.start)[0];
   const events = [...(activityShift?.events ?? latest.events ?? [])].sort((a,b)=>a.at-b.at);
   const labels = { "gps-on":"GPS ligado", "gps-off":"GPS desligado", start:"Início da jornada detectado pelo GPS", pause:"Pausa confirmada", "auto-pause":"Pausa de 30 min reconhecida automaticamente", "manual-resume":"Retomada marcada pelo motorista", "auto-resume":"Retomada detectada pelo GPS", finish:"Jornada encerrada" };
   if (!events.length) {
     const empty=document.createElement("li"); empty.textContent="Os registros aparecerão quando você iniciar a jornada."; list.append(empty);
-  } else for (const item of events) {
-    const row=document.createElement("li"), label=document.createElement("span"), at=document.createElement("time");
-    label.textContent=labels[item.kind] ?? "Ação registrada";
-    at.dateTime=new Date(item.at).toISOString();
-    at.textContent=new Intl.DateTimeFormat("pt-BR",{hour:"2-digit",minute:"2-digit"}).format(item.at);
-    row.append(label,at); list.append(row);
+  } else {
+    const resumeEvents = events.filter((item) => item.kind === "auto-resume");
+    let resumeGroupAdded = false;
+    for (const item of events) {
+      if (item.kind === "auto-resume" && resumeEvents.length > 1) {
+        if (resumeGroupAdded) continue;
+        resumeGroupAdded = true;
+        const row = document.createElement("li"), details = document.createElement("details");
+        details.dataset.autoResumeGroup = "true";
+        details.open = resumeGroupExpanded;
+        const summary = document.createElement("summary"), label = document.createElement("span");
+        const count = document.createElement("span"), firstTime = document.createElement("time");
+        label.className = "activity-summary-label";
+        label.textContent = labels["auto-resume"];
+        count.className = "activity-count";
+        count.textContent = `${resumeEvents.length} retomadas`;
+        firstTime.dateTime = new Date(resumeEvents[0].at).toISOString();
+        firstTime.textContent = new Intl.DateTimeFormat("pt-BR", { hour: "2-digit", minute: "2-digit" }).format(resumeEvents[0].at);
+        summary.append(label, count, firstTime);
+        details.append(summary);
+        const history = document.createElement("ul");
+        history.className = "activity-sublist";
+        for (const resume of resumeEvents) {
+          const entry = document.createElement("li"), time = document.createElement("time");
+          entry.append(document.createTextNode(labels["auto-resume"]));
+          time.dateTime = new Date(resume.at).toISOString();
+          time.textContent = new Intl.DateTimeFormat("pt-BR", { hour: "2-digit", minute: "2-digit" }).format(resume.at);
+          entry.append(time);
+          history.append(entry);
+        }
+        details.append(history);
+        row.className = "activity-group";
+        row.append(details);
+        list.append(row);
+        continue;
+      }
+      const row = document.createElement("li"), label = document.createElement("span"), at = document.createElement("time");
+      label.textContent = labels[item.kind] ?? "Ação registrada";
+      at.dateTime = new Date(item.at).toISOString();
+      at.textContent = new Intl.DateTimeFormat("pt-BR", { hour: "2-digit", minute: "2-digit" }).format(item.at);
+      row.append(label, at);
+      list.append(row);
+    }
   }
   const metrics=latest.active ? latest.metrics ?? {} : activityShift?.metrics ?? latest.metrics ?? {};
   const eventItems = activityShift?.events ?? latest.events ?? [];
