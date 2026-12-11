@@ -107,9 +107,10 @@ val packageWebApp by tasks.registering {
             "if (state.active && state.last) { const carried = motion ?? (current()?.type === \"moving\" ? \"moving\" : \"stopped\"); segment(\"gap\", state.last); if (current()?.type === \"gap\" && !current().category) current().category = carried; save(); }"
         )
         js = js.replace(
-            "const observed = !Number.isFinite(speed) ? null : speed >= 8 / 3.6 ? \"moving\" :",
-            "if (Number.isFinite(speed)) { state.speedKmh = Math.round(Math.max(0, speed * 3.6)); state.speedAt = at; }\n  const observed = !Number.isFinite(speed) ? null : speed >= 8 / 3.6 ? \"moving\" :"
+            "  let activity = null;\n  if (window.AndroidJornadaNative?.activityState) {",
+            "  if (Number.isFinite(speed) && speed >= 0) { state.speedKmh = Math.round(speed * 3.6); state.speedAt = at; }\n  let activity = null;\n  if (window.AndroidJornadaNative?.activityState) {"
         )
+        check(js.contains("if (Number.isFinite(speed) && speed >= 0) { state.speedKmh = Math.round(speed * 3.6); state.speedAt = at; }")) { "Falha ao registrar a velocidade recebida do GPS." }
         js = js.replace(
             "metrics: metrics(state.active, state.last), pending: state.pending, message });",
             "metrics: metrics(state.active, now()), speedKmh: state.speedAt && now() - state.speedAt <= 8000 ? state.speedKmh : null, pending: state.pending, message });"
