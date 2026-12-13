@@ -43,8 +43,15 @@
 <p id="hint" role="status"></p>
 <div class="actions"><button class="primary" id="gpsToggle">Iniciar jornada</button><button id="retryGps" hidden>Tentar novamente</button><button id="finish" disabled>Encerrar jornada</button><button id="break" disabled>Confirmar pausa</button><button id="resume" disabled>Retomar jornada</button></div>
 </section>
+<section class="panel cycle-panel" aria-labelledby="cycleTitle">
+<div class="cycle-heading"><div><h2 id="cycleTitle">Ciclo de 24 horas</h2><p>Os períodos são preenchidos conforme o GPS registra direção e paradas.</p></div><strong id="cycleClock">00:00 / 24:00</strong></div>
+<div id="cycleTimeline" class="cycle-timeline" role="img" aria-label="Períodos registrados no ciclo de 24 horas"><span class="cycle-empty"></span></div>
+<div class="cycle-legend"><span><i class="legend-drive"></i>Direção</span><span><i class="legend-break"></i>Pausa</span><span><i class="legend-other"></i>Parada ou GPS sem confirmação</span></div>
+<p id="cycleSummary" class="cycle-summary">O ciclo aparece quando a jornada começar.</p>
+</section>
 <section class="panel activity" aria-labelledby="activityTitle">
 <h2 id="activityTitle">Registro da jornada</h2>
+<div class="pause-prompt" id="pausePrompt" role="alert" hidden><div><strong>Você está parado há mais de 5 minutos.</strong><span>Essa parada é uma pausa?</span></div><div class="pause-prompt-actions"><button class="primary" id="confirmPause" type="button">Sim, é pausa</button><button id="confirmWork" type="button">Não, é trabalho</button></div></div>
 <ul id="activityLog" class="activity-log" aria-live="polite"></ul>
 <div class="activity-totals"><div><span>Horas trabalhadas</span><strong id="activityWork">00:00</strong></div><div><span>Horas de descanso</span><strong id="activityRest">00:00</strong></div></div>
 <p class="activity-note">Totais calculados pelo GPS e pelas pausas confirmadas. Paradas sem pausa confirmada entram como tempo trabalhado.</p>
@@ -71,6 +78,7 @@
 <h2>Histórico</h2>
 <p id="syncStatus" role="status"></p>
 <button class="link" id="syncButton">Sincronizar agora</button>
+<div class="history-filters" aria-label="Filtros do histórico"><label for="historyPeriod">Filtrar por<select id="historyPeriod"><option value="day">Dia</option><option value="week">Semana</option><option value="month">Mês</option><option value="year">Ano</option></select></label><label for="historyDate">Data de referência<input id="historyDate" type="date"></label></div>
 <div id="history"></div>
 </section>
 </div>

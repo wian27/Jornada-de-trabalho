@@ -4,6 +4,8 @@ const $ = (id) => document.getElementById(id);
 const device = window.AndroidJornada;
 const isAndroid = typeof device.notificationSettings === "function";
 const GUEST = "00000000-0000-0000-0000-000000000000";
+const CYCLE_MS = 24 * 60 * 60 * 1000;
+const PAUSE_PROMPT_MS = 5 * 60 * 1000;
 const config = await getConfig().catch(() => null);
 const date = new Intl.DateTimeFormat("pt-BR", { dateStyle: "short", timeStyle: "short" });
 let session;
@@ -20,6 +22,107 @@ let reachedWebAlert = "";
 function time(milliseconds = 0) {
   const minutes = Math.floor(Math.max(0, milliseconds) / 60000);
   return `${String(Math.floor(minutes / 60)).padStart(2, "0")}:${String(minutes % 60).padStart(2, "0")}`;
+}
+
+function durationLabel(milliseconds = 0) {
+  const totalMinutes = Math.floor(Math.max(0, milliseconds) / 60000);
+  const hours = Math.floor(totalMinutes / 60);
+  const minutes = totalMinutes % 60;
+  return `${hours}h${String(minutes).padStart(2, "0")}`;
+}
+
+function localDateKey(timestamp) {
+  const value = new Date(timestamp);
+  return `${value.getFullYear()}-${String(value.getMonth() + 1).padStart(2, "0")}-${String(value.getDate()).padStart(2, "0")}`;
+}
+
+function selectedHistoryRange() {
+  const selected = $("historyDate").value || localDateKey(Date.now());
+  const [year, month, day] = selected.split("-").map(Number);
+  const start = new Date(year, month - 1, day);
+  const end = new Date(start);
+  const period = $("historyPeriod").value;
+  if (period === "week") {
+    start.setDate(start.getDate() - ((start.getDay() + 6) % 7));
+    end.setTime(start.getTime());
+    end.setDate(end.getDate() + 7);
+  } else if (period === "month") {
+    start.setDate(1);
+    end.setFullYear(start.getFullYear(), start.getMonth() + 1, 1);
+  } else if (period === "year") {
+    start.setMonth(0, 1);
+    end.setFullYear(start.getFullYear() + 1, 0, 1);
+  } else {
+    end.setDate(end.getDate() + 1);
+  }
+  return { start: start.getTime(), end: end.getTime() };
+}
+
+function buildCycles(shift, now = Date.now()) {
+  if (!Number.isFinite(shift?.start)) return [];
+  const active = !Number.isFinite(shift.end);
+  const end = active ? now : shift.end;
+  if (end <= shift.start) return [];
+  const result = [];
+  for (let index = 0, start = shift.start; start < end; index++, start += CYCLE_MS) {
+    const cycleEnd = Math.min(start + CYCLE_MS, end);
+    const complete = !active || cycleEnd >= start + CYCLE_MS;
+    const segments = [];
+    const totals = { moving: 0, breaks: 0, other: 0, gap: 0 };
+    for (const item of shift.segments ?? []) {
+      const itemStart = Math.max(start, item.start);
+      const itemEnd = Math.min(cycleEnd, item.end ?? end);
+      if (itemEnd <= itemStart) continue;
+      const type = item.type === "moving" ? "drive" :
+        (item.category === "break" ? "break" : item.type === "gap" ? "gap" : "other");
+      const piece = { type, start: itemStart, end: itemEnd };
+      const previous = segments.at(-1);
+      if (previous?.type === type && previous.end === itemStart) previous.end = itemEnd;
+      else segments.push(piece);
+      if (type === "drive") totals.moving += itemEnd - itemStart;
+      else if (type === "break") totals.breaks += itemEnd - itemStart;
+      else if (type === "gap") totals.gap += itemEnd - itemStart;
+      else totals.other += itemEnd - itemStart;
+    }
+    result.push({ id: `${shift.id ?? shift.start}-cycle-${index}`, index, shift, start, end: cycleEnd,
+      complete, elapsed: cycleEnd - start, segments, totals });
+  }
+  return result;
+}
+
+function appendCycleTimeline(container, cycle) {
+  container.replaceChildren();
+  container.setAttribute("aria-label", `Ciclo de 24 horas: direção ${durationLabel(cycle.totals.moving)}, pausa ${durationLabel(cycle.totals.breaks)}, outros períodos ${durationLabel(cycle.totals.other + cycle.totals.gap)}`);
+  for (const part of cycle.segments) {
+    const block = document.createElement("span");
+    block.className = `cycle-${part.type}`;
+    block.style.width = `${Math.min(100, (part.end - part.start) / CYCLE_MS * 100)}%`;
+    block.title = `${part.type === "drive" ? "Direção" : part.type === "break" ? "Pausa" : part.type === "gap" ? "GPS sem confirmação" : "Parada"} · ${durationLabel(part.end - part.start)}`;
+    container.append(block);
+  }
+  const remaining = Math.max(0, CYCLE_MS - cycle.elapsed);
+  if (remaining) {
+    const empty = document.createElement("span");
+    empty.className = "cycle-empty";
+    empty.style.width = `${remaining / CYCLE_MS * 100}%`;
+    container.append(empty);
+  }
+}
+
+function renderCycle(shift) {
+  const now = shift?.end ?? Date.now();
+  const cycles = buildCycles(shift, now);
+  const cycle = cycles.at(-1);
+  const timeline = $("cycleTimeline");
+  if (!cycle) {
+    timeline.replaceChildren(Object.assign(document.createElement("span"), { className: "cycle-empty" }));
+    txt("cycleClock", "00:00 / 24:00");
+    txt("cycleSummary", "O ciclo aparece quando a jornada começar.");
+    return;
+  }
+  appendCycleTimeline(timeline, cycle);
+  txt("cycleClock", `${time(cycle.elapsed)} / 24:00`);
+  txt("cycleSummary", `Ciclo ${cycle.index + 1} · Direção ${durationLabel(cycle.totals.moving)} · Pausa ${durationLabel(cycle.totals.breaks)} · Outros períodos ${durationLabel(cycle.totals.other + cycle.totals.gap)}${cycle.complete ? " · Ciclo concluído" : " · Em andamento"}`);
 }
 
 function localTime(timestamp, seconds = false) {
@@ -124,60 +227,68 @@ async function sync() {
 }
 
 function renderHistory(shifts) {
-  const key = JSON.stringify(shifts);
+  const filter = selectedHistoryRange();
+  const cycles = shifts.flatMap((shift) => buildCycles(shift).filter((cycle) =>
+    (cycle.complete || Number.isFinite(shift.end)) && cycle.start >= filter.start && cycle.start < filter.end));
+  const key = JSON.stringify({ cycles: cycles.map((item) => [item.id, item.end, item.totals]), period: $("historyPeriod").value, date: $("historyDate").value });
   if (key === historyKey) return;
   historyKey = key;
   const list = $("history");
   const open = new Set([...list.querySelectorAll("details[open]")].map((item) => item.dataset.id));
   list.replaceChildren();
-  if (!shifts.length) {
-    list.textContent = "As jornadas encerradas aparecem aqui.";
+  if (!cycles.length) {
+    list.textContent = "Nenhum ciclo registrado neste período.";
     return;
   }
-  for (const shift of shifts) {
+  for (const cycle of cycles) {
     const row = document.createElement("details");
-    row.className = "record";
-    row.dataset.id = shift.id;
-    row.open = open.has(shift.id);
+    row.className = "cycle-record";
+    row.dataset.id = cycle.id;
+    row.open = open.has(cycle.id);
     const summary = document.createElement("summary");
-    summary.textContent = date.format(shift.start) + " · " + time(shift.metrics?.moving) + " de direção";
+    summary.textContent = `${date.format(cycle.start)} · Ciclo ${cycle.index + 1} · ${cycle.complete ? "24 horas" : "período final"}`;
     const desc = document.createElement("p");
-    desc.textContent = `Parado ${time(shift.metrics?.stopped)} · Pausa confirmada ${time(shift.metrics?.rest)} · GPS sem confirmação ${time(shift.metrics?.gap)}`;
+    desc.textContent = `Direção ${time(cycle.totals.moving)} · Pausa ${time(cycle.totals.breaks)} · Parado ${time(cycle.totals.other)} · GPS sem confirmação ${time(cycle.totals.gap)}`;
+    const timeline = document.createElement("div");
+    timeline.className = "cycle-timeline";
+    timeline.setAttribute("role", "img");
+    appendCycleTimeline(timeline, cycle);
+    const span = document.createElement("small");
+    span.textContent = `${date.format(cycle.start)} → ${date.format(cycle.end)} · ${time(cycle.elapsed)} registrados`;
     const intervals = document.createElement("ul");
-    for (const item of shift.segments ?? []) {
+    for (const item of cycle.segments) {
       const line = document.createElement("li");
-      const title = item.type === "moving" ? "Em movimento" :
-        item.type === "gap" && item.category === "break" ? "Pausa confirmada · GPS sem sinal" :
-        item.type === "gap" ? "GPS sem confirmação" : item.category === "break" ? "Pausa confirmada" : "Parada";
-      line.textContent = `${title} · ${date.format(item.start)} → ${date.format(item.end)}`;
+      const title = item.type === "drive" ? "Direção" : item.type === "break" ? "Pausa" : item.type === "gap" ? "GPS sem confirmação" : "Parada ou trabalho";
+      line.textContent = `${title} · ${date.format(item.start)} → ${date.format(item.end)} · ${time(item.end - item.start)}`;
       intervals.append(line);
     }
-    const use = document.createElement("button");
-    use.textContent = "Calcular retorno";
-    use.onclick = () => {
-      $("entry").value = localTime(shift.start);
-      $("actual").value = localTime(Math.ceil(shift.end / 1000) * 1000, true);
-      $("calculator").requestSubmit();
-      $("result").scrollIntoView({ block: "nearest" });
-    };
-    row.append(summary, desc, intervals);
-    if (shift.events?.length) {
-      const audit=document.createElement("ul"); audit.className="activity-history";
-      const names={"gps-on":"GPS ligado","gps-off":"GPS desligado",start:"Início da jornada",pause:"Pausa confirmada","auto-pause":"Pausa de 30 min reconhecida automaticamente","manual-resume":"Retomada manual","auto-resume":"Retomada detectada pelo GPS",finish:"Jornada encerrada"};
-      for(const item of [...shift.events].sort((a,b)=>a.at-b.at)){const line=document.createElement("li");line.textContent=`${names[item.kind] ?? "Ação registrada"} · ${date.format(item.at)}`;audit.append(line);}
-      record.append(audit);
+    row.append(summary, desc, timeline, span, intervals);
+    if (Number.isFinite(cycle.shift.end) && cycle.end === cycle.shift.end) {
+      const use = document.createElement("button");
+      use.textContent = "Calcular retorno desta jornada";
+      use.onclick = () => {
+        $("entry").value = localTime(cycle.shift.start);
+        $("actual").value = localTime(Math.ceil(cycle.shift.end / 1000) * 1000, true);
+        $("calculator").requestSubmit();
+        $("result").scrollIntoView({ block: "nearest" });
+      };
+      row.append(use);
     }
-    row.append(use); list.append(row);
+    list.append(row);
   }
 }
 
 function renderActivity() {
   const list = $("activityLog");
+  const promptStop = latest.active?.segments?.at(-1);
+  const promptElapsed = promptStop?.type === "stopped" && promptStop.category !== "break" &&
+    promptStop.category !== "work" && promptStop.category !== "resume-pending" ? Date.now() - promptStop.start : 0;
+  $("pausePrompt").hidden = promptElapsed < PAUSE_PROMPT_MS;
   const resumeGroupExpanded = list.querySelector("details[data-auto-resume-group]")?.open ?? false;
   list.replaceChildren();
   const activityShift = latest.active ?? [...(latest.pending ?? []), ...readyLocal, ...cloud].sort((a,b)=>b.start-a.start)[0];
   const events = [...(activityShift?.events ?? latest.events ?? [])].sort((a,b)=>a.at-b.at);
-  const labels = { "gps-on":"GPS ligado", "gps-off":"GPS desligado", start:"Início da jornada detectado pelo GPS", pause:"Pausa confirmada", "auto-pause":"Pausa de 30 min reconhecida automaticamente", "manual-resume":"Retomada marcada pelo motorista", "auto-resume":"Retomada detectada pelo GPS", finish:"Jornada encerrada" };
+  const labels = { "gps-on":"GPS ligado", "gps-off":"GPS desligado", start:"Início da jornada detectado pelo GPS", pause:"Pausa confirmada", "stop-work":"Parada classificada como trabalho", "auto-pause":"Pausa de 30 min reconhecida automaticamente", "manual-resume":"Retomada marcada pelo motorista", "auto-resume":"Retomada detectada pelo GPS", finish:"Jornada encerrada" };
   if (!events.length) {
     const empty=document.createElement("li"); empty.textContent="Os registros aparecerão quando você iniciar a jornada."; list.append(empty);
   } else {
@@ -248,6 +359,8 @@ function render() {
   txt("cycle", time(metrics.cycle ?? metrics.drive));
   txt("moving", time(metrics.moving));
   txt("stopped", time(metrics.stopped));
+  const mostRecent = active ?? [...(latest.pending ?? []), ...readyLocal, ...cloud].sort((a, b) => b.start - a.start)[0];
+  renderCycle(mostRecent);
   const segments = active?.segments ?? [];
   let currentPause = 0;
   for (let i = segments.length - 1; i >= 0; i--) {
@@ -285,6 +398,7 @@ function render() {
   if (!alert) reachedWebAlert = "";
   $("notificationNotice").hidden = !isAndroid || latest.alerts !== false;
   const distinct = new Map();
+  if (latest.active) distinct.set(latest.active.id, latest.active);
   for (const shift of [...(latest.pending ?? []), ...readyLocal, ...cloud]) distinct.set(shift.id, shift);
   renderHistory([...distinct.values()].sort((a, b) => b.start - a.start));
 }
@@ -336,6 +450,11 @@ $("finish").onclick = () => {
 };
 $("break").onclick = () => device.pause(session.user.id);
 $("resume").onclick = () => device.resume(session.user.id);
+$("confirmPause").onclick = () => device.pause(session.user.id);
+$("confirmWork").onclick = () => device.classifyStop(session.user.id, "work");
+for (const id of ["historyPeriod", "historyDate"]) {
+  $(id).addEventListener("change", () => { historyKey = ""; render(); });
+}
 $("notificationSettings").onclick = () => device.notificationSettings?.();
 $("syncButton").onclick = sync;
 $("logout").onclick = async () => {
@@ -380,6 +499,7 @@ $("calculator").addEventListener("submit", (event) => { event.preventDefault(); 
 $("calculate").addEventListener("click", calculateSchedule);
 
 $("entry").value = localTime(Date.now());
+$("historyDate").value = localDateKey(Date.now());
 txt("gpsNotice", isAndroid ?
   "O Android mantém o GPS ativo com uma notificação, inclusive com a tela apagada. Confirme a pausa somente quando estiver descansando, com o caminhão parado." :
   "Na web, mantenha a página visível durante o registro. A versão Android usa GPS em segundo plano.");
