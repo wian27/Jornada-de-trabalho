@@ -6,7 +6,7 @@ Aplicativo web progressivo para acompanhar a jornada do motorista pelo GPS do ce
 
 - Registro de movimento e paradas a partir da localização do aparelho.
 - Quadro de períodos por ciclo de 24 horas e histórico com filtros por dia, semana, mês e ano.
-- Pergunta após 5 minutos parado se a parada deve ser registrada como pausa ou trabalho.
+- Pergunta após 5 minutos parado se a parada deve ser registrada como pausa ou trabalho; no Android, envia um aviso do sistema ao detectar a parada.
 - Histórico local, com classificação das paradas como trabalho ou intervalo.
 - Alertas de aproximação de 5h30 em movimento contínuo e de limite diário configurado.
 - Limite de jornada configurável para 8, 10 ou 12 horas. A opção de 12 horas depende de autorização em acordo ou convenção coletiva.
