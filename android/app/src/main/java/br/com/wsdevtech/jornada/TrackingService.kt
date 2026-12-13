@@ -31,6 +31,8 @@ class TrackingService : Service(), LocationListener {
         private const val CHANNEL = "jornada_tracking"
         const val ALERT_CHANNEL = "jornada_drive_alerts_v2"
         const val ALERT_NOTIFICATION_ID = 702
+        private const val PAUSE_PROMPT_NOTIFICATION_ID = 703
+        private const val PAUSE_PROMPT_MS = 5 * 60 * 1000L
         private const val NOTIFICATION_ID = 701
         private const val MAX_FIXES = 20000
     }
@@ -39,6 +41,9 @@ class TrackingService : Service(), LocationListener {
     private var wakeLock: PowerManager.WakeLock? = null
     private var lastNotificationAt = 0L
     private var activityPendingIntent: PendingIntent? = null
+    private var lastLocation: Location? = null
+    private var stationarySinceElapsed = 0L
+    private var pausePromptShown = false
 
     override fun onCreate() {
         super.onCreate()
@@ -68,6 +73,7 @@ class TrackingService : Service(), LocationListener {
 
     override fun onLocationChanged(location: Location) {
         if (location.accuracy > 100f) return
+        updatePausePrompt(location)
         val item = JSONObject()
             .put("t", location.time)
             .put("a", location.latitude)
@@ -88,6 +94,52 @@ class TrackingService : Service(), LocationListener {
             (getSystemService(NOTIFICATION_SERVICE) as NotificationManager)
                 .notify(NOTIFICATION_ID, notification("GPS ativo$speed · jornada sendo registrada"))
         }
+    }
+
+    private fun updatePausePrompt(location: Location) {
+        if (location.accuracy > 35f) return
+        val previous = lastLocation
+        val elapsedSeconds = previous?.let {
+            (location.elapsedRealtimeNanos - it.elapsedRealtimeNanos).coerceAtLeast(0L) / 1_000_000_000.0
+        } ?: 0.0
+        val speedMetersPerSecond = if (location.hasSpeed()) location.speed.toDouble() else if (previous != null && elapsedSeconds > 0.0) {
+            previous.distanceTo(location).toDouble() / elapsedSeconds
+        } else null
+        lastLocation = Location(location)
+        val nowElapsed = SystemClock.elapsedRealtime()
+        when {
+            speedMetersPerSecond == null -> return
+            speedMetersPerSecond <= 1.0 -> {
+                if (stationarySinceElapsed == 0L) stationarySinceElapsed = nowElapsed
+                if (!pausePromptShown && nowElapsed - stationarySinceElapsed >= PAUSE_PROMPT_MS) {
+                    pausePromptShown = true
+                    showPausePrompt()
+                }
+            }
+            speedMetersPerSecond >= 2.5 -> {
+                stationarySinceElapsed = 0L
+                pausePromptShown = false
+                (getSystemService(NOTIFICATION_SERVICE) as NotificationManager).cancel(PAUSE_PROMPT_NOTIFICATION_ID)
+            }
+        }
+    }
+
+    private fun showPausePrompt() {
+        val launch = packageManager.getLaunchIntentForPackage(packageName) ?: return
+        launch.addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+        val immutableFlag = if (Build.VERSION.SDK_INT >= 23) PendingIntent.FLAG_IMMUTABLE else 0
+        val flags = PendingIntent.FLAG_UPDATE_CURRENT or immutableFlag
+        val openApp = PendingIntent.getActivity(this, PAUSE_PROMPT_NOTIFICATION_ID, launch, flags)
+        val notification = Notification.Builder(this, ALERT_CHANNEL)
+            .setContentTitle("Parada detectada")
+            .setContentText("Você está parado há mais de 5 minutos. Toque para informar se é pausa ou trabalho.")
+            .setStyle(Notification.BigTextStyle().bigText("O GPS detectou uma parada contínua de mais de 5 minutos. Abra o Jornada na Estrada para informar se é uma pausa ou uma parada de trabalho."))
+            .setSmallIcon(android.R.drawable.ic_menu_mylocation)
+            .setContentIntent(openApp)
+            .setAutoCancel(true)
+            .setCategory(Notification.CATEGORY_REMINDER)
+            .build()
+        (getSystemService(NOTIFICATION_SERVICE) as NotificationManager).notify(PAUSE_PROMPT_NOTIFICATION_ID, notification)
     }
 
     private fun beginActivityRecognition() {

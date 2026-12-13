@@ -70,7 +70,8 @@ function stop() {
 
 function qualifyPause(at) {
   const stop = current();
-  if (!state.active || stop?.type !== "stopped" || stop.category === "resume-pending" || stop.qualified30) return;
+  if (!state.active || stop?.type !== "stopped" || stop.category === "resume-pending" ||
+      stop.category === "work" || stop.category === "break" || stop.qualified30) return;
   const qualifiedAt = stop.start + 30 * MINUTE;
   if (at < qualifiedAt) return;
   stop.category = "break";
@@ -208,6 +209,13 @@ window.AndroidJornada = {
       addEvent("pause");
       save();
     }
+  },
+  classifyStop(id, category) {
+    if (owner !== id || current()?.type !== "stopped" || !["work", "break"].includes(category) ||
+        current().category === "break" || current().category === "work") return;
+    current().category = category;
+    addEvent(category === "break" ? "pause" : "stop-work");
+    save();
   },
   resume(id) {
     if (owner !== id || current()?.type !== "stopped" || current().category !== "break") return;
