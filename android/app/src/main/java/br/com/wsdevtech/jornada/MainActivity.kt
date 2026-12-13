@@ -73,6 +73,9 @@ class MainActivity : Activity() {
     }
 
     private inner class NativeBridge {
+        @JavascriptInterface fun setNotificationSound(category: String, tone: String, base64: String, mime: String): Boolean =
+            NotificationSoundPlayer.save(this@MainActivity, category, tone, base64, mime)
+
         @JavascriptInterface fun startTracking(): Boolean {
             runOnUiThread {
                 if (hasLocationPermission() && hasNotificationPermission()) launchService()
@@ -111,7 +114,9 @@ class MainActivity : Activity() {
         @JavascriptInterface fun notifyAlert(text: String) {
             if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) return
             val manager = getSystemService(NOTIFICATION_SERVICE) as NotificationManager
-            val alert = Notification.Builder(this@MainActivity, TrackingService.ALERT_CHANNEL)
+            val soundChannel = NotificationSoundPlayer.channelFor(this@MainActivity, TrackingService.ALERT_CHANNEL, "jornada", "Avisos de direção")
+            NotificationSoundPlayer.play(this@MainActivity, "jornada")
+            val alert = Notification.Builder(this@MainActivity, soundChannel)
                 .setContentTitle("Aviso de direção")
                 .setContentText(text)
                 .setStyle(Notification.BigTextStyle().bigText(text))
