@@ -36,6 +36,20 @@
     try { return JSON.parse(localStorage.getItem(SETTINGS) || "{}"); } catch { return {}; }
   }
   function setPrefs(value) { localStorage.setItem(SETTINGS, JSON.stringify(value)); }
+  async function syncNative(category, value) {
+    const bridge = window.AndroidNavigation || window.AndroidJornadaNative;
+    if (!bridge || typeof bridge.setNotificationSound !== "function") return;
+    if (value.startsWith("custom:")) {
+      const item = (await sounds().catch(() => [])).find(x => x.id === value.slice(7));
+      if (!item) return;
+      const bytes = new Uint8Array(await item.blob.arrayBuffer());
+      let binary = "";
+      for (let i = 0; i < bytes.length; i += 0x8000) binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+      bridge.setNotificationSound(category, "custom", btoa(binary), item.blob.type || "audio/mpeg");
+    } else {
+      bridge.setNotificationSound(category, value, "", "");
+    }
+  }
   function selected(category) { return prefs()[category] || "padrao"; }
   function builtin(id) {
     const AC = window.AudioContext || window.webkitAudioContext;
@@ -146,7 +160,7 @@
       const current = prefs();
       list.querySelectorAll("select[data-category]").forEach(select => {
         select.value = current[select.dataset.category] || "padrao";
-        select.onchange = () => { setPrefs({ ...prefs(), [select.dataset.category]: select.value }); status.textContent = "Toque salvo neste aparelho."; };
+        select.onchange = () => { setPrefs({ ...prefs(), [select.dataset.category]: select.value }); void syncNative(select.dataset.category, select.value); status.textContent = "Toque salvo neste aparelho."; };
       });
       list.querySelectorAll("[data-preview]").forEach(button => button.onclick = async () => {
         status.textContent = await play(button.dataset.preview) ? "Prévia do toque." : "Não foi possível reproduzir este áudio.";
