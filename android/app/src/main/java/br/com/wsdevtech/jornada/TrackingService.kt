@@ -130,7 +130,9 @@ class TrackingService : Service(), LocationListener {
         val immutableFlag = if (Build.VERSION.SDK_INT >= 23) PendingIntent.FLAG_IMMUTABLE else 0
         val flags = PendingIntent.FLAG_UPDATE_CURRENT or immutableFlag
         val openApp = PendingIntent.getActivity(this, PAUSE_PROMPT_NOTIFICATION_ID, launch, flags)
-        val notification = Notification.Builder(this, ALERT_CHANNEL)
+        val soundChannel = NotificationSoundPlayer.channelFor(this, ALERT_CHANNEL, "jornada", "Avisos de direção")
+        NotificationSoundPlayer.play(this, "jornada")
+        val notification = Notification.Builder(this, soundChannel)
             .setContentTitle("Parada detectada")
             .setContentText("Você está parado há mais de 5 minutos. Toque para informar se é pausa ou trabalho.")
             .setStyle(Notification.BigTextStyle().bigText("O GPS detectou uma parada contínua de mais de 5 minutos. Abra o Jornada na Estrada para informar se é uma pausa ou uma parada de trabalho."))
