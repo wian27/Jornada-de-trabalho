@@ -61,6 +61,14 @@ object NotificationSoundPlayer {
 
     @JvmStatic
     fun play(context: Context, category: String) {
+        val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && !manager.areNotificationsEnabled()) return
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && manager.currentInterruptionFilter != NotificationManager.INTERRUPTION_FILTER_ALL) return
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && manager.notificationChannels.any {
+                it.id.endsWith("-custom-$category") && it.importance == NotificationManager.IMPORTANCE_NONE
+            }) return
+        val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+        if (audioManager.ringerMode != AudioManager.RINGER_MODE_NORMAL) return
         when (selected(context, category)) {
             "padrao" -> return
             "custom" -> {
