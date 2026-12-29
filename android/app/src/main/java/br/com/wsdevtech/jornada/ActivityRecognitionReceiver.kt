@@ -23,14 +23,16 @@ class ActivityRecognitionReceiver : BroadcastReceiver() {
             DetectedActivity.IN_VEHICLE -> "vehicle"
             DetectedActivity.ON_FOOT -> "on_foot"
             DetectedActivity.WALKING -> "walking"
+            DetectedActivity.RUNNING -> "running"
             DetectedActivity.ON_BICYCLE -> "bicycle"
             DetectedActivity.STILL -> "still"
             else -> "unknown"
         }
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
             .putString(KIND, kind)
-            .putLong(AT, System.currentTimeMillis())
+            .putLong(AT, result.time)
             .putInt(CONFIDENCE, activity.confidence)
             .apply()
     }
 }
+

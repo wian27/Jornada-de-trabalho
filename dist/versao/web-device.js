@@ -1,5 +1,9 @@
 const MINUTE = 60000;
 const GPS_GAP = 30000;
+const ACTIVITY_MAX_AGE = 15000;
+const VEHICLE_START_KMH = 10;
+const GPS_ONLY_START_KMH = 18;
+const STOP_KMH = 8;
 const authKey = "jornada-auth-v1";
 let owner = "", state = {}, watch = null, previous = null, anchor = null, candidate = null, motion = null, message = "";
 
@@ -27,14 +31,14 @@ function metrics(shift, at = now()) {
   const counts = { moving: 0, stopped: 0, gap: 0, rest: 0, drive: 0, cycle: 0, reset: false };
   let verifiedPause = 0;
   for (const item of shift?.segments ?? []) {
-    const duration = Math.max(0, (item.end ?? at) - item.start);
+    // Never advance either driving timer past the last accepted GPS evidence.
+    const end = item.end ?? (item.type === "moving" && shift === state.active ? Math.min(at, state.last ?? item.start) : at);
+    const duration = Math.max(0, end - item.start);
     counts[item.type] += duration;
-    const moving = item.type === "moving" ||
-      (item.type === "gap" && window.AndroidJornadaNative && item.category === "moving");
-    // Preserve Android's existing estimated totals during a GPS gap.
-    // A gap itself cannot qualify a 30-minute safety pause.
-    if (item.type === "gap" && window.AndroidJornadaNative) {
-      counts[moving ? "moving" : "stopped"] += duration;
+    const moving = item.type === "moving";
+    // An unobserved interval must not be estimated as driving or qualify a safety pause.
+    if (item.type === "gap" && window.AndroidJornadaNative && ["stopped", "break"].includes(item.category)) {
+      counts.stopped += duration;
     }
     if (moving) {
       counts.drive += duration;
@@ -101,7 +105,8 @@ function sample(fix) {
   const at = Math.min(fix.timestamp, now());
   const coords = fix.coords;
   if (watch === null || !owner || now() - at > GPS_GAP || !Number.isFinite(coords.accuracy) ||
-      coords.accuracy > 35 || (state.finishedAt && at <= state.finishedAt) || (previous && at <= previous)) return;
+      coords.accuracy > 35 || (state.finishedAt && at <= state.finishedAt) ||
+      (state.last && at < state.last) || (previous && at <= previous)) return;
   if (previous && at - previous > GPS_GAP) gap();
   previous = at;
   let speed = coords.speed;
@@ -116,22 +121,34 @@ function sample(fix) {
       anchor = { at, coords };
     }
   }
-  let activity = null;
-  if (window.AndroidJornadaNative?.activityState) {
-    try { activity = JSON.parse(window.AndroidJornadaNative.activityState() || "{}"); } catch {}
-  }
-  const activityRecent = activity && Number.isFinite(activity.at) && now() - activity.at <= 20000;
-  const reliableActivity = activityRecent && (activity.confidence ?? 0) >= 60;
-  const walking = reliableActivity && (activity.kind === "walking" || activity.kind === "on_foot");
-  const inVehicle = reliableActivity && activity.kind === "vehicle";
-  // Caminhada reconhecida pelo Android não pode iniciar nem somar tempo de direção.
-  // A confirmação de veículo permite contar trânsito lento; sem classificação confiável,
-  // a velocidade mínima de veículo reduz falsos movimentos causados por caminhada/GPS.
-  const observed = walking ? "stopped" : !Number.isFinite(speed) ? null :
-    inVehicle ? (speed >= 3 / 3.6 ? "moving" : speed <= 1 / 3.6 ? "stopped" : null) :
-    speed >= 12 / 3.6 ? "moving" : speed <= 3 / 3.6 ? "stopped" : null;
+  if (Number.isFinite(speed) && speed >= 0) { state.speedKmh = Math.round(speed * 3.6); state.speedAt = at; }
+  // Use the activity captured with THIS fix, not the latest phone activity at drain time.
+  const activity = fix.activity;
+  const activityRecent = activity && Number.isFinite(activity.at) &&
+    at >= activity.at && at - activity.at <= ACTIVITY_MAX_AGE;
+  const nonVehicle = activityRecent && activity.confidence >= 60 &&
+    ["walking", "on_foot", "running", "bicycle"].includes(activity.kind);
+  const inVehicle = activityRecent && activity.confidence >= 75 && activity.kind === "vehicle";
+  const kmh = Number.isFinite(speed) && speed >= 0 ? speed * 3.6 : null;
+  const minimum = inVehicle ? VEHICLE_START_KMH : GPS_ONLY_START_KMH;
+  const observed = nonVehicle ? "stopped" : kmh === null ? null :
+    kmh >= minimum ? "moving" : kmh <= STOP_KMH ? "stopped" : null;
   let change;
-  if (!observed || observed === motion) candidate = null;
+  if (!observed) {
+    candidate = null;
+    // Uncertain movement cannot extend driving or automatically qualify as rest.
+    // Keep a confirmed pause until genuine vehicle movement is confirmed.
+    if (state.active && current()?.type !== "gap" &&
+        current()?.category !== "break" && current()?.category !== "resume-pending") {
+      segment("gap", at);
+      current().category = "unconfirmed";
+    }
+    if (current()?.type === "gap") motion = null;
+  } else if (observed === "stopped" && (nonVehicle || motion === "moving")) {
+    if (motion !== "stopped") change = { type: "stopped", at };
+    motion = "stopped";
+    candidate = null;
+  } else if (observed === motion) candidate = null;
   else {
     if (candidate?.type !== observed) candidate = { type: observed, at };
     if (at - candidate.at >= (observed === "moving" ? 6000 : 20000)) {
@@ -152,7 +169,7 @@ function sample(fix) {
     segment(change.type, change.at);
   }
   state.last = at;
-  qualifyPause(at);
+  if (observed === "stopped") qualifyPause(at);
   message = "";
   save();
 }
@@ -261,3 +278,4 @@ document.addEventListener("visibilitychange", () => { if (document.hidden) gap()
 window.addEventListener("pagehide", stop);
 window.addEventListener("pageshow", start);
 if ("serviceWorker" in navigator) void navigator.serviceWorker.register("./sw.js").catch(() => {});
+

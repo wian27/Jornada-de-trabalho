@@ -21,8 +21,8 @@ android {
         applicationId = "br.com.wsdevtech.jornada.teste.alertas"
         minSdk = 26
         targetSdk = 35
-        versionCode = 4
-        versionName = "0.4-test"
+        versionCode = 5
+        versionName = "0.5-test"
     }
 
     sourceSets["main"].assets.srcDir(layout.buildDirectory.dir("generated/jornadaAssets"))
@@ -91,18 +91,15 @@ val packageWebApp by tasks.registering {
         var js = device.readText()
         js = js.replace(
             "function stop() {\n  if (watch !== null) navigator.geolocation.clearWatch(watch);\n  watch = null;\n  gap();\n}",
-            "function stop() {\n  if (watch !== null && watch !== -1) navigator.geolocation.clearWatch(watch);\n  if (watch === -1) window.AndroidJornadaNative?.stopTracking();\n  watch = null;\n  gap();\n}\n\nfunction nativeSamples() {\n  if (!window.AndroidJornadaNative || watch !== -1) return;\n  try { for (const point of JSON.parse(window.AndroidJornadaNative.drainFixes() || '[]')) sample({timestamp: point.t, coords: {latitude: point.a, longitude: point.o, accuracy: point.c, speed: point.v}}); } catch {}\n}"
+            "function stop() {\n  if (watch !== null && watch !== -1) navigator.geolocation.clearWatch(watch);\n  if (watch === -1) window.AndroidJornadaNative?.stopTracking();\n  watch = null;\n  gap();\n}\n\nfunction nativeSamples() {\n  if (!window.AndroidJornadaNative || watch !== -1) return;\n  try { for (const point of JSON.parse(window.AndroidJornadaNative.drainFixes() || '[]')) sample({timestamp: point.t, activity: point.activity, coords: {latitude: point.a, longitude: point.o, accuracy: point.c, speed: point.v}}); } catch {}\n}"
         )
         js = js.replace(
             "function start() {\n  if (!owner || !state.wanted || watch !== null || document.hidden) return;",
             "function start() {\n  if (!owner || !state.wanted || watch !== null) return;\n  if (window.AndroidJornadaNative) {\n    if (window.AndroidJornadaNative.startTracking()) { watch = -1; message = 'GPS ativo em segundo plano.'; nativeSamples(); }\n    else message = 'Permita localização e notificações para iniciar o GPS.';\n    return;\n  }\n  if (document.hidden) return;"
         )
         js = js.replace("now() - at > GPS_GAP", "now() - at > (window.AndroidJornadaNative ? 86400000 : GPS_GAP)")
-        js = js.replace(
-            "  let activity = null;\n  if (window.AndroidJornadaNative?.activityState) {",
-            "  if (Number.isFinite(speed) && speed >= 0) { state.speedKmh = Math.round(speed * 3.6); state.speedAt = at; }\n  let activity = null;\n  if (window.AndroidJornadaNative?.activityState) {"
-        )
         check(js.contains("if (Number.isFinite(speed) && speed >= 0) { state.speedKmh = Math.round(speed * 3.6); state.speedAt = at; }")) { "Falha ao registrar a velocidade recebida do GPS." }
+        check(js.contains("activity: point.activity")) { "Falha ao vincular a atividade a cada posição GPS." }
         check(js.contains("speedKmh: state.speedAt && now() - state.speedAt <= 8000")) { "Falha ao preparar o velocímetro GPS." }
         check(js.contains("lastTrip: state.lastTrip")) { "Falha ao manter o total da última viagem." }
         js = js.replace(
@@ -169,3 +166,4 @@ val packageWebApp by tasks.registering {
 }
 
 tasks.named("preBuild").configure { dependsOn(packageWebApp, generateAlertSound) }
+

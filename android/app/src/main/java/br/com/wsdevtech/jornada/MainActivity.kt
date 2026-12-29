@@ -20,6 +20,7 @@ import androidx.webkit.WebViewAssetLoader
 class MainActivity : Activity() {
     private lateinit var web: WebView
     private var startAfterPermission = false
+    private var activityPermissionRequested = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -51,8 +52,12 @@ class MainActivity : Activity() {
     private fun hasNotificationPermission() = Build.VERSION.SDK_INT < 33 ||
         checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
 
+    private fun hasActivityPermission() = Build.VERSION.SDK_INT < 29 ||
+        checkSelfPermission(Manifest.permission.ACTIVITY_RECOGNITION) == PackageManager.PERMISSION_GRANTED
+
     private fun requestTrackingPermissions() {
         startAfterPermission = true
+        activityPermissionRequested = true
         val permissions = mutableListOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION)
         if (Build.VERSION.SDK_INT >= 29) permissions += Manifest.permission.ACTIVITY_RECOGNITION
         if (Build.VERSION.SDK_INT >= 33) permissions += Manifest.permission.POST_NOTIFICATIONS
@@ -75,7 +80,8 @@ class MainActivity : Activity() {
     private inner class NativeBridge {
         @JavascriptInterface fun startTracking(): Boolean {
             runOnUiThread {
-                if (hasLocationPermission() && hasNotificationPermission()) launchService()
+                if (hasLocationPermission() && hasNotificationPermission() &&
+                    (hasActivityPermission() || activityPermissionRequested)) launchService()
                 else requestTrackingPermissions()
             }
             return true
@@ -95,10 +101,12 @@ class MainActivity : Activity() {
             }
 
         @JavascriptInterface fun drainFixes(): String =
-            getSharedPreferences(TrackingService.PREFS, MODE_PRIVATE).run {
-                val result = getString(TrackingService.QUEUE, "[]") ?: "[]"
-                edit().putString(TrackingService.QUEUE, "[]").apply()
-                result
+            synchronized(TrackingService.QUEUE.intern()) {
+                getSharedPreferences(TrackingService.PREFS, MODE_PRIVATE).run {
+                    val result = getString(TrackingService.QUEUE, "[]") ?: "[]"
+                    edit().putString(TrackingService.QUEUE, "[]").apply()
+                    result
+                }
             }
 
         @JavascriptInterface fun notificationSettings() {
@@ -128,3 +136,4 @@ class MainActivity : Activity() {
         if (::web.isInitialized && web.canGoBack()) web.goBack() else super.onBackPressed()
     }
 }
+

@@ -74,12 +74,19 @@ class TrackingService : Service(), LocationListener {
     override fun onLocationChanged(location: Location) {
         if (location.accuracy > 100f) return
         updatePausePrompt(location)
+        val activity = getSharedPreferences(ActivityRecognitionReceiver.PREFS, MODE_PRIVATE).run {
+            JSONObject()
+                .put("kind", getString(ActivityRecognitionReceiver.KIND, "unknown"))
+                .put("at", getLong(ActivityRecognitionReceiver.AT, 0L))
+                .put("confidence", getInt(ActivityRecognitionReceiver.CONFIDENCE, 0))
+        }
         val item = JSONObject()
             .put("t", location.time)
             .put("a", location.latitude)
             .put("o", location.longitude)
             .put("c", location.accuracy.toDouble())
             .put("v", if (location.hasSpeed()) location.speed.toDouble() else JSONObject.NULL)
+            .put("activity", activity)
         val prefs = getSharedPreferences(PREFS, MODE_PRIVATE)
         synchronized(QUEUE.intern()) {
             val queue = try { JSONArray(prefs.getString(QUEUE, "[]")) } catch (_: Exception) { JSONArray() }
@@ -199,3 +206,4 @@ class TrackingService : Service(), LocationListener {
         super.onDestroy()
     }
 }
+

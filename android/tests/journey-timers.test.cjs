@@ -34,9 +34,9 @@ function harness({ native = false, saved = {} } = {}) {
     metrics: () => JSON.parse(device.snapshot(id)).metrics,
     snapshot: () => JSON.parse(device.snapshot(id)),
     at: t => { timestamp = t; },
-    sample(t, speed) {
+    sample(t, speed, activity = null) {
       timestamp = t;
-      vm.runInContext(`sample({timestamp: ${t}, coords:{speed:${speed}, accuracy:5, latitude:0, longitude:0}})`, context);
+      vm.runInContext(`sample({timestamp: ${t}, activity: ${JSON.stringify(activity)}, coords:{speed:${JSON.stringify(speed)}, accuracy:5, latitude:0, longitude:0}})`, context);
     }
   };
 }
@@ -130,4 +130,76 @@ for (const native of [false, true]) {
     assert.equal(h.metrics().moving, 90000);
     assert.equal(h.metrics().drive, 90000);
   });
+
+  test(mode + ': walking after a pause does not restart either driving counter, even with lagging vehicle classification', () => {
+    const h = harness({ native });
+    const vehicle = (at) => ({ kind: 'vehicle', at, confidence: 95 });
+    const foot = (at) => ({ kind: 'walking', at, confidence: 90 });
+    h.sample(start, 20, vehicle(start));
+    h.sample(start + 6000, 20, vehicle(start + 6000));
+    h.sample(start + 12000, 0, vehicle(start + 12000));
+    h.sample(start + 32000, 0, vehicle(start + 32000));
+    h.device.pause(id);
+    // At 5.4 to 7.2 km/h, stale or even freshly misclassified vehicle evidence cannot resume driving.
+    for (let t = start + 34000; t <= start + 64000; t += 2000) {
+      h.sample(t, 1.5, vehicle(t));
+    }
+    for (let t = start + 66000; t <= start + 96000; t += 2000) {
+      h.sample(t, 2, foot(t));
+    }
+    assert.equal(h.metrics().cycle, 0);
+    assert.equal(h.metrics().moving, 12000);
+    assert.equal(h.snapshot().active.events.filter(e => e.kind === 'auto-resume').length, 0);
+    h.device.resume(id);
+    h.sample(start + 98000, 2, foot(start + 98000));
+    assert.equal(h.metrics().cycle, 0);
+    assert.equal(h.metrics().moving, 12000);
+    h.sample(start + 100000, 4, vehicle(start + 100000));
+    h.sample(start + 102000, 4, vehicle(start + 102000));
+    assert.equal(h.metrics().cycle, 0);
+    h.sample(start + 106000, 4, vehicle(start + 106000));
+    assert.equal(h.metrics().cycle, 6000);
+    assert.equal(h.metrics().moving, 18000);
+  });
+
+  test(mode + ': foot, running and bicycle readings veto driving even at elevated GPS speeds', () => {
+    for (const kind of ['walking', 'on_foot', 'running', 'bicycle']) {
+      const h = harness({ native });
+      for (let t = start; t <= start + 40000; t += 2000) h.sample(t, 7, { kind, at: t, confidence: 90 });
+      assert.equal(h.metrics().cycle, 0);
+      assert.equal(h.metrics().moving, 0);
+      assert.equal(h.snapshot().active, undefined);
+    }
+  });
+
+  test(mode + ': expired or future activity evidence cannot lower the vehicle speed threshold', () => {
+    const h = harness({ native });
+    for (let t = start; t <= start + 20000; t += 2000) h.sample(t, 4, { kind: 'vehicle', at: t - 16000, confidence: 95 });
+    for (let t = start + 22000; t <= start + 42000; t += 2000) h.sample(t, 4, { kind: 'vehicle', at: t + 1000, confidence: 95 });
+    assert.equal(h.snapshot().active, undefined);
+    h.sample(start + 44000, 20);
+    h.sample(start + 50000, 20);
+    assert.equal(h.metrics().cycle, 6000);
+  });
+
+  test(mode + ': uncertain movement and missing GPS cannot keep either driving timer running', () => {
+    const h = harness({ native });
+    h.sample(start, 20);
+    h.sample(start + 6000, 20);
+    h.at(start + 20000);
+    assert.equal(h.metrics().cycle, 6000);
+    assert.equal(h.metrics().moving, 6000);
+    vm.runInContext('gap()', h.context);
+    h.at(start + 100000);
+    assert.equal(h.metrics().cycle, 6000);
+    assert.equal(h.metrics().moving, 6000);
+    h.sample(start + 102000, 20);
+    h.sample(start + 108000, 20);
+    assert.equal(h.metrics().moving, 12000);
+    h.sample(start + 110000, 4);
+    h.sample(start + 130000, 4);
+    assert.equal(h.metrics().moving, 14000);
+    assert.equal(h.metrics().cycle, 14000);
+  });
 }
+
