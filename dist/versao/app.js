@@ -386,8 +386,8 @@ function render() {
     drive >= 300 * 60000 ? "Faltam até 30 min para 5h30. Procure um local seguro." :
     drive >= 270 * 60000 ? "Falta até 1h para 5h30. Planeje a parada." : "";
   txt("hint", latest.message || (gap ? "GPS sem confirmação. A lacuna fica no histórico." :
-    stopped && current.category === "break" ? "Pausa de 30 min reconhecida. Direção desde a pausa reiniciada automaticamente." :
-    alert || (stopped ? "Parada atual. Ao completar 30 min, Direção desde a pausa será reiniciada." :
+    stopped && current.category === "break" ? "Pausa confirmada. Cronômetro do ciclo zerado; os avisos de direção são reiniciados após 30 min de pausa registrada." :
+    alert || (stopped ? "Parada atual. Confirme uma pausa ou aguarde o reconhecimento após 30 min." :
     active ? "Em movimento" : "O registro começa quando o GPS confirma movimento.")));
   if (!isAndroid && alert && reachedWebAlert !== alert && latest.running) {
     reachedWebAlert = alert;

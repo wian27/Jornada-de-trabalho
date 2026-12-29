@@ -21,8 +21,8 @@ android {
         applicationId = "br.com.wsdevtech.jornada.teste.alertas"
         minSdk = 26
         targetSdk = 35
-        versionCode = 3
-        versionName = "0.3-test"
+        versionCode = 4
+        versionName = "0.4-test"
     }
 
     sourceSets["main"].assets.srcDir(layout.buildDirectory.dir("generated/jornadaAssets"))
@@ -99,32 +99,11 @@ val packageWebApp by tasks.registering {
         )
         js = js.replace("now() - at > GPS_GAP", "now() - at > (window.AndroidJornadaNative ? 86400000 : GPS_GAP)")
         js = js.replace(
-            "const duration = Math.max(0, (item.end ?? at) - item.start);\n    counts[item.type] += duration;\n    if (item.type === \"moving\") counts.drive += duration;",
-            "const duration = Math.max(0, (item.end ?? at) - item.start);\n    if (item.type === \"gap\") {\n      counts.gap += duration;\n      if (item.category === \"break\") counts.rest += duration;\n      const carried = item.category === \"moving\" ? \"moving\" : \"stopped\";\n      counts[carried] += duration;\n      if (carried === \"moving\") {\n        counts.drive += duration;\n        const cycleStart = state.cycleStartedAt ?? item.start;\n        counts.cycle += Math.max(0, (item.end ?? at) - Math.max(item.start, cycleStart));\n      }\n    } else {\n      counts[item.type] += duration;\n      if (item.type === \"moving\") counts.drive += duration;\n    }"
-        )
-        js = js.replace(
-            "if (state.active && state.last) { segment(\"gap\", state.last); save(); }",
-            "if (state.active && state.last) { const carried = motion ?? (current()?.type === \"moving\" ? \"moving\" : \"stopped\"); segment(\"gap\", state.last); if (current()?.type === \"gap\" && !current().category) current().category = carried; save(); }"
-        )
-        js = js.replace(
             "  let activity = null;\n  if (window.AndroidJornadaNative?.activityState) {",
             "  if (Number.isFinite(speed) && speed >= 0) { state.speedKmh = Math.round(speed * 3.6); state.speedAt = at; }\n  let activity = null;\n  if (window.AndroidJornadaNative?.activityState) {"
         )
         check(js.contains("if (Number.isFinite(speed) && speed >= 0) { state.speedKmh = Math.round(speed * 3.6); state.speedAt = at; }")) { "Falha ao registrar a velocidade recebida do GPS." }
-        js = js.replace(
-            "metrics: metrics(state.active, state.last), pending: state.pending, message });",
-            "metrics: metrics(state.active, now()), speedKmh: state.speedAt && now() - state.speedAt <= 8000 ? state.speedKmh : null, pending: state.pending, message });"
-        )
-        js = js.replace(
-            "metrics: metrics(state.active, now()), speedKmh: state.speedAt && now() - state.speedAt <= 8000 ? state.speedKmh : null, pending: state.pending, message });",
-            "metrics: metrics(state.active, now()), speedKmh: state.speedAt && now() - state.speedAt <= 8000 ? state.speedKmh : null, lastTrip: state.lastTrip, pending: state.pending, message });"
-        )
-        js = js.replace(
-            "state.drive = state.active.metrics.drive;\n    (state.pending ??= []).push(state.active);",
-            "state.drive = state.active.metrics.drive;\n    state.lastTrip = { start: state.active.start, end: at };\n    (state.pending ??= []).push(state.active);"
-        )
         check(js.contains("speedKmh: state.speedAt && now() - state.speedAt <= 8000")) { "Falha ao preparar o velocímetro GPS." }
-        check(js.contains("const carried = item.category === \"moving\" ? \"moving\" : \"stopped\";")) { "Falha ao contabilizar períodos sem leitura do GPS." }
         check(js.contains("lastTrip: state.lastTrip")) { "Falha ao manter o total da última viagem." }
         js = js.replace(
             "openAccountPage(url) { window.open(url, \"_blank\", \"noopener,noreferrer\"); }",

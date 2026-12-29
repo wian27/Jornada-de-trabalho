@@ -31,6 +31,10 @@ jobs:
         run: sdkmanager "platforms;android-36" "build-tools;36.0.0"
       - name: Build debug APK
         run: gradle --no-daemon --console=plain -p android :app:assembleDebug
+      - name: Test journey counters in web and packaged Android device code
+        env:
+          JORNADA_APK_DEVICE: android/app/build/generated/jornadaAssets/www/web-device.js
+        run: node --test android/tests/journey-timers.test.cjs
       - uses: actions/upload-artifact@v4
         with:
           name: Jornada-na-Estrada-APK-teste

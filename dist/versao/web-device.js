@@ -21,22 +21,40 @@ function segment(type, start) {
   state.active.segments.push({ type, start });
 }
 
-function metrics(shift, at) {
-  const counts = { moving: 0, stopped: 0, gap: 0, rest: 0, drive: state.drive ?? 0,
-    cycle: state.cycleDrive ?? state.drive ?? 0, reset: false };
+function metrics(shift, at = now()) {
+  // Every live counter is derived from this journey only, not persisted totals.
+  // cycle: since the last confirmed pause; drive: safety warning counter.
+  const counts = { moving: 0, stopped: 0, gap: 0, rest: 0, drive: 0, cycle: 0, reset: false };
+  let verifiedPause = 0;
   for (const item of shift?.segments ?? []) {
     const duration = Math.max(0, (item.end ?? at) - item.start);
     counts[item.type] += duration;
-    if (item.type === "moving") counts.drive += duration;
-    if (item.type === "moving") {
-      const cycleStart = state.cycleStartedAt ?? item.start;
-      counts.cycle += Math.max(0, (item.end ?? at) - Math.max(item.start, cycleStart));
+    const moving = item.type === "moving" ||
+      (item.type === "gap" && window.AndroidJornadaNative && item.category === "moving");
+    // Preserve Android's existing estimated totals during a GPS gap.
+    // A gap itself cannot qualify a 30-minute safety pause.
+    if (item.type === "gap" && window.AndroidJornadaNative) {
+      counts[moving ? "moving" : "stopped"] += duration;
     }
-    if (item.type === "stopped" && item.category === "break") {
+    if (moving) {
+      counts.drive += duration;
+      counts.cycle += duration;
+    }
+    if (item.category === "break" && (item.type === "stopped" || item.type === "gap")) {
       counts.rest += duration;
-      if (duration >= 30 * MINUTE) { counts.drive = 0; counts.reset = true; }
+      counts.cycle = 0;
+      if (item.type === "stopped") {
+        verifiedPause += duration;
+        if (verifiedPause >= 30 * MINUTE) {
+          counts.drive = 0;
+          counts.reset = true;
+        }
+      } else {
+        verifiedPause = 0;
+      }
+    } else {
+      verifiedPause = 0;
     }
-    if (item.type === "gap" && item.category === "break") counts.rest += duration;
   }
   let pauseStart = null, eventRest = 0;
   for (const item of [...(shift?.events ?? [])].sort((a, b) => a.at - b.at)) {
@@ -76,9 +94,6 @@ function qualifyPause(at) {
   if (at < qualifiedAt) return;
   stop.category = "break";
   stop.qualified30 = true;
-  state.drive = 0;
-  state.cycleDrive = 0;
-  state.cycleStartedAt = qualifiedAt;
   addEvent("auto-pause", qualifiedAt);
 }
 
@@ -86,7 +101,7 @@ function sample(fix) {
   const at = Math.min(fix.timestamp, now());
   const coords = fix.coords;
   if (watch === null || !owner || now() - at > GPS_GAP || !Number.isFinite(coords.accuracy) ||
-      coords.accuracy > 35 || (previous && at <= previous)) return;
+      coords.accuracy > 35 || (state.finishedAt && at <= state.finishedAt) || (previous && at <= previous)) return;
   if (previous && at - previous > GPS_GAP) gap();
   previous = at;
   let speed = coords.speed;
@@ -163,6 +178,11 @@ window.AndroidJornada = {
     stop();
     owner = id;
     state = parse(localStorage.getItem(key(id)));
+    // Older APKs saved these counters across journeys; ignore and remove them.
+    delete state.drive;
+    delete state.cycleDrive;
+    delete state.cycleStartedAt;
+    save();
     gap();
     start();
   },
@@ -177,7 +197,9 @@ window.AndroidJornada = {
     if (owner !== id) return "{}";
     return JSON.stringify({ wanted: state.wanted, running: watch !== null, active: state.active,
       events: state.active?.events ?? state.pending?.[0]?.events ?? state.events ?? [],
-      metrics: metrics(state.active, state.last), pending: state.pending, message });
+      metrics: metrics(state.active, window.AndroidJornadaNative ? now() : (state.last ?? now())),
+      speedKmh: state.speedAt && now() - state.speedAt <= 8000 ? state.speedKmh : null,
+      lastTrip: state.lastTrip, pending: state.pending, message });
   },
   tracking(id, enabled) {
     if (owner !== id) return;
@@ -190,13 +212,16 @@ window.AndroidJornada = {
   finish(id) {
     if (owner !== id || !state.active) return;
     const at = now();
-    state.wait = current()?.type === "moving";
+    state.wait = current()?.type === "moving" || (current()?.type === "gap" && current().category === "moving");
     gap();
     current().end = at;
     state.active.end = at;
     state.active.metrics = metrics(state.active, at);
-    state.drive = state.active.metrics.drive;
-    state.cycleDrive = state.active.metrics.cycle;
+    state.lastTrip = { start: state.active.start, end: at };
+    state.finishedAt = at;
+    delete state.drive;
+    delete state.cycleDrive;
+    delete state.cycleStartedAt;
     addEvent("finish", at);
     (state.pending ??= []).push(state.active);
     state.events = [];
