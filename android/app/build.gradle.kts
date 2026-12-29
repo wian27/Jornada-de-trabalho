@@ -21,8 +21,8 @@ android {
         applicationId = "br.com.wsdevtech.jornada.teste.alertas"
         minSdk = 26
         targetSdk = 35
-        versionCode = 5
-        versionName = "0.5-test"
+        versionCode = 6
+        versionName = "0.6-test"
     }
 
     sourceSets["main"].assets.srcDir(layout.buildDirectory.dir("generated/jornadaAssets"))
@@ -99,6 +99,7 @@ val packageWebApp by tasks.registering {
         )
         js = js.replace("now() - at > GPS_GAP", "now() - at > (window.AndroidJornadaNative ? 86400000 : GPS_GAP)")
         check(js.contains("if (Number.isFinite(speed) && speed >= 0) { state.speedKmh = Math.round(speed * 3.6); state.speedAt = at; }")) { "Falha ao registrar a velocidade recebida do GPS." }
+        check(js.contains("AndroidJornadaNative?.acknowledgePausePrompt?.()")) { "Falha ao confirmar a parada no serviço nativo." }
         check(js.contains("activity: point.activity")) { "Falha ao vincular a atividade a cada posição GPS." }
         check(js.contains("speedKmh: state.speedAt && now() - state.speedAt <= 8000")) { "Falha ao preparar o velocímetro GPS." }
         check(js.contains("lastTrip: state.lastTrip")) { "Falha ao manter o total da última viagem." }
@@ -166,4 +167,5 @@ val packageWebApp by tasks.registering {
 }
 
 tasks.named("preBuild").configure { dependsOn(packageWebApp, generateAlertSound) }
+
 
