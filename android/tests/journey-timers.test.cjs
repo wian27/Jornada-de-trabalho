@@ -12,7 +12,8 @@ function harness({ native = false, saved = {} } = {}) {
   let timestamp = start;
   const storage = new Map([['jornada-cloud-v1:' + id, JSON.stringify(saved)]]);
   const window = { addEventListener() {} };
-  if (native) window.AndroidJornadaNative = { startTracking: () => true, stopTracking() {}, drainFixes: () => "[]" };
+  let acknowledgments = 0;
+  if (native) window.AndroidJornadaNative = { acknowledgePausePrompt: () => { acknowledgments++; }, startTracking: () => true, stopTracking() {}, drainFixes: () => "[]" };
   const context = vm.createContext({
     window, Date: { now: () => timestamp },
     crypto: { randomUUID: () => 'new-shift' },
@@ -30,7 +31,7 @@ function harness({ native = false, saved = {} } = {}) {
   device.openOwner(id);
   device.tracking(id, true);
   return {
-    device, storage, context,
+    device, storage, context, acknowledgments: () => acknowledgments,
     metrics: () => JSON.parse(device.snapshot(id)).metrics,
     snapshot: () => JSON.parse(device.snapshot(id)),
     at: t => { timestamp = t; },
@@ -203,3 +204,43 @@ for (const native of [false, true]) {
   });
 }
 
+
+
+test('APK: confirmed stop and work immediately dismiss native reminder; manual resume does not rearm it', () => {
+  const h = harness({ native: true });
+  h.sample(start, 20);
+  h.sample(start + 6000, 20);
+  h.sample(start + 12000, 0);
+  h.device.pause(id);
+  assert.equal(h.acknowledgments(), 1);
+  h.device.pause(id);
+  h.device.resume(id);
+  assert.equal(h.acknowledgments(), 1);
+  h.sample(start + 18000, 20);
+  h.sample(start + 24000, 20);
+  h.sample(start + 30000, 0);
+  h.device.classifyStop(id, 'work');
+  assert.equal(h.acknowledgments(), 2);
+  h.device.finish(id);
+  assert.equal(h.acknowledgments(), 3);
+});
+
+for (const native of [false, true]) {
+  test((native ? 'APK' : 'web') + ': GPS interruption keeps an already classified stop', () => {
+    for (const category of ['work', 'break']) {
+      const h = harness({native});
+      h.sample(start, 20);
+      h.sample(start + 6000, 20);
+      h.sample(start + 12000, 0);
+      h.device.classifyStop(id, category);
+      vm.runInContext('gap()', h.context);
+      for (let t = start + 45000; t <= start + 75000; t += 2000) {
+        h.sample(t, 1.5, {kind:'walking', at:t, confidence:90});
+      }
+      const last = h.snapshot().active.segments.at(-1);
+      assert.equal(last.category, category);
+      assert.equal(last.type, 'stopped');
+      assert.equal(h.metrics().moving, 12000);
+    }
+  });
+}
