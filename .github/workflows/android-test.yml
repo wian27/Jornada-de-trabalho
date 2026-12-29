@@ -29,6 +29,11 @@ jobs:
           packages: "platform-tools"
       - name: Install Android SDK
         run: sdkmanager "platforms;android-36" "build-tools;36.0.0"
+      - name: Test native pause reminder state machine
+        run: |
+          mkdir -p /tmp/jornada-pause-tests
+          javac -d /tmp/jornada-pause-tests android/app/src/main/java/br/com/wsdevtech/jornada/PausePromptPolicy.java android/tests/PausePromptPolicyTest.java
+          java -cp /tmp/jornada-pause-tests PausePromptPolicyTest
       - name: Build debug APK
         run: gradle --no-daemon --console=plain -p android :app:assembleDebug
       - name: Test journey counters in web and packaged Android device code
@@ -40,3 +45,4 @@ jobs:
           name: Jornada-na-Estrada-APK-teste
           path: android/app/build/outputs/apk/debug/app-debug.apk
           retention-days: 14
+
