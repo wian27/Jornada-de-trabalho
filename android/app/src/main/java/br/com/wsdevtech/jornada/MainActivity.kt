@@ -88,7 +88,14 @@ class MainActivity : Activity() {
         }
 
         @JavascriptInterface fun stopTracking() {
-            stopService(Intent(this@MainActivity, TrackingService::class.java))
+            runOnUiThread {
+                TrackingService.acknowledgePausePrompt(this@MainActivity)
+                stopService(Intent(this@MainActivity, TrackingService::class.java))
+            }
+        }
+
+        @JavascriptInterface fun acknowledgePausePrompt() {
+            runOnUiThread { TrackingService.acknowledgePausePrompt(this@MainActivity) }
         }
 
         @JavascriptInterface fun activityState(): String =
@@ -136,4 +143,5 @@ class MainActivity : Activity() {
         if (::web.isInitialized && web.canGoBack()) web.goBack() else super.onBackPressed()
     }
 }
+
 
