@@ -32,7 +32,17 @@ class TrackingService : Service(), LocationListener {
         const val ALERT_CHANNEL = "jornada_drive_alerts_v2"
         const val ALERT_NOTIFICATION_ID = 702
         private const val PAUSE_PROMPT_NOTIFICATION_ID = 703
-        private const val PAUSE_PROMPT_MS = 5 * 60 * 1000L
+        private const val PAUSE_PROMPT_ARMED = "pause_prompt_armed_v1"
+        // Both GPS callbacks and the bridge acknowledgment run on the main thread.
+        private var activeService: TrackingService? = null
+
+        fun acknowledgePausePrompt(context: Context) {
+            activeService?.pausePrompt?.acknowledge(SystemClock.elapsedRealtime())
+            context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+                .putBoolean(PAUSE_PROMPT_ARMED, false).apply()
+            (context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager)
+                .cancel(PAUSE_PROMPT_NOTIFICATION_ID)
+        }
         private const val NOTIFICATION_ID = 701
         private const val MAX_FIXES = 20000
     }
@@ -41,12 +51,14 @@ class TrackingService : Service(), LocationListener {
     private var wakeLock: PowerManager.WakeLock? = null
     private var lastNotificationAt = 0L
     private var activityPendingIntent: PendingIntent? = null
-    private var lastLocation: Location? = null
-    private var stationarySinceElapsed = 0L
-    private var pausePromptShown = false
+    private var pauseSpeedAnchor: Location? = null
+    private lateinit var pausePrompt: PausePromptPolicy
 
     override fun onCreate() {
         super.onCreate()
+        pausePrompt = PausePromptPolicy(getSharedPreferences(PREFS, MODE_PRIVATE)
+            .getBoolean(PAUSE_PROMPT_ARMED, false))
+        activeService = this
         createChannel()
         startForeground(NOTIFICATION_ID, notification("Aguardando sinal do GPS"))
         val power = getSystemService(Context.POWER_SERVICE) as PowerManager
@@ -73,13 +85,13 @@ class TrackingService : Service(), LocationListener {
 
     override fun onLocationChanged(location: Location) {
         if (location.accuracy > 100f) return
-        updatePausePrompt(location)
         val activity = getSharedPreferences(ActivityRecognitionReceiver.PREFS, MODE_PRIVATE).run {
             JSONObject()
                 .put("kind", getString(ActivityRecognitionReceiver.KIND, "unknown"))
                 .put("at", getLong(ActivityRecognitionReceiver.AT, 0L))
                 .put("confidence", getInt(ActivityRecognitionReceiver.CONFIDENCE, 0))
         }
+        updatePausePrompt(location, activity)
         val item = JSONObject()
             .put("t", location.time)
             .put("a", location.latitude)
@@ -103,31 +115,45 @@ class TrackingService : Service(), LocationListener {
         }
     }
 
-    private fun updatePausePrompt(location: Location) {
-        if (location.accuracy > 35f) return
-        val previous = lastLocation
-        val elapsedSeconds = previous?.let {
-            (location.elapsedRealtimeNanos - it.elapsedRealtimeNanos).coerceAtLeast(0L) / 1_000_000_000.0
-        } ?: 0.0
-        val speedMetersPerSecond = if (location.hasSpeed()) location.speed.toDouble() else if (previous != null && elapsedSeconds > 0.0) {
-            previous.distanceTo(location).toDouble() / elapsedSeconds
-        } else null
-        lastLocation = Location(location)
-        val nowElapsed = SystemClock.elapsedRealtime()
-        when {
-            speedMetersPerSecond == null -> return
-            speedMetersPerSecond <= 1.0 -> {
-                if (stationarySinceElapsed == 0L) stationarySinceElapsed = nowElapsed
-                if (!pausePromptShown && nowElapsed - stationarySinceElapsed >= PAUSE_PROMPT_MS) {
-                    pausePromptShown = true
-                    showPausePrompt()
+    private fun updatePausePrompt(location: Location, activity: JSONObject) {
+        val elapsed = location.elapsedRealtimeNanos / 1_000_000L
+        val age = SystemClock.elapsedRealtime() - elapsed
+        if (location.accuracy > 35f || age !in 0L..30_000L) return
+
+        // Use the journey counters’ conservative vehicle-start thresholds.
+        // When speed is unavailable, estimate only after a longer baseline and
+        // subtract the GPS accuracy to avoid treating position jitter as driving.
+        val kmh = if (location.hasSpeed()) {
+            pauseSpeedAnchor = null
+            location.speed.toDouble() * 3.6
+        } else {
+            val anchor = pauseSpeedAnchor
+            val seconds = anchor?.let { (location.elapsedRealtimeNanos - it.elapsedRealtimeNanos) / 1e9 } ?: 0.0
+            when {
+                anchor == null || seconds > 30.0 -> {
+                    pauseSpeedAnchor = Location(location)
+                    Double.NaN
                 }
+                seconds >= 5.0 -> {
+                    pauseSpeedAnchor = Location(location)
+                    ((anchor.distanceTo(location) - maxOf(anchor.accuracy, location.accuracy))
+                        .coerceAtLeast(0f) / seconds) * 3.6
+                }
+                else -> return
             }
-            speedMetersPerSecond >= 2.5 -> {
-                stationarySinceElapsed = 0L
-                pausePromptShown = false
+        }
+        val wasArmed = pausePrompt.isArmed()
+        val action = pausePrompt.observe(elapsed, kmh, activity.optString("kind", "unknown"),
+            location.time - activity.optLong("at", 0L), activity.optInt("confidence", 0))
+        if (wasArmed != pausePrompt.isArmed()) {
+            getSharedPreferences(PREFS, MODE_PRIVATE).edit()
+                .putBoolean(PAUSE_PROMPT_ARMED, pausePrompt.isArmed()).apply()
+        }
+        when (action) {
+            PausePromptPolicy.Action.SHOW -> showPausePrompt()
+            PausePromptPolicy.Action.CANCEL ->
                 (getSystemService(NOTIFICATION_SERVICE) as NotificationManager).cancel(PAUSE_PROMPT_NOTIFICATION_ID)
-            }
+            PausePromptPolicy.Action.NONE -> Unit
         }
     }
 
@@ -203,7 +229,9 @@ class TrackingService : Service(), LocationListener {
         activityPendingIntent = null
         if (wakeLock?.isHeld == true) wakeLock?.release()
         wakeLock = null
+        if (activeService === this) activeService = null
         super.onDestroy()
     }
 }
+
 
