@@ -37,7 +37,7 @@ function metrics(shift, at = now()) {
     counts[item.type] += duration;
     const moving = item.type === "moving";
     // An unobserved interval must not be estimated as driving or qualify a safety pause.
-    if (item.type === "gap" && window.AndroidJornadaNative && ["stopped", "break"].includes(item.category)) {
+    if (item.type === "gap" && window.AndroidJornadaNative && ["stopped", "break", "work", "resume-pending"].includes(item.category)) {
       counts.stopped += duration;
     }
     if (moving) {
@@ -76,7 +76,7 @@ function metrics(shift, at = now()) {
 function gap() {
   if (state.active && state.last) {
     const last = current();
-    const carried = last?.category === "break" ? "break" : (motion ?? (last?.type === "moving" ? "moving" : "stopped"));
+    const carried = ["break", "work", "resume-pending"].includes(last?.category) ? last.category : (motion ?? (last?.type === "moving" ? "moving" : "stopped"));
     segment("gap", state.last);
     if (current()?.type === "gap" && !current().category) current().category = carried;
     save();
@@ -139,7 +139,7 @@ function sample(fix) {
     // Uncertain movement cannot extend driving or automatically qualify as rest.
     // Keep a confirmed pause until genuine vehicle movement is confirmed.
     if (state.active && current()?.type !== "gap" &&
-        current()?.category !== "break" && current()?.category !== "resume-pending") {
+        !["break", "work", "resume-pending"].includes(current()?.category)) {
       segment("gap", at);
       current().category = "unconfirmed";
     }
@@ -167,6 +167,10 @@ function sample(fix) {
     const previousSegment = current();
     if (change.type === "moving" && (previousSegment?.type === "gap" || previousSegment?.category === "break")) addEvent("auto-resume", change.at);
     segment(change.type, change.at);
+    if (change.type === "stopped" && previousSegment?.type === "gap" &&
+        ["break", "work", "resume-pending"].includes(previousSegment.category)) {
+      current().category = previousSegment.category;
+    }
   }
   state.last = at;
   if (observed === "stopped") qualifyPause(at);
@@ -244,12 +248,14 @@ window.AndroidJornada = {
     state.events = [];
     delete state.active;
     save();
+    window.AndroidJornadaNative?.acknowledgePausePrompt?.();
   },
   pause(id) {
     if (owner === id && current()?.type === "stopped" && current().category !== "break") {
       current().category = "break";
       addEvent("pause");
       save();
+      window.AndroidJornadaNative?.acknowledgePausePrompt?.();
     }
   },
   classifyStop(id, category) {
@@ -258,6 +264,7 @@ window.AndroidJornada = {
     current().category = category;
     addEvent(category === "break" ? "pause" : "stop-work");
     save();
+    window.AndroidJornadaNative?.acknowledgePausePrompt?.();
   },
   resume(id) {
     if (owner !== id || current()?.type !== "stopped" || current().category !== "break") return;
@@ -278,4 +285,5 @@ document.addEventListener("visibilitychange", () => { if (document.hidden) gap()
 window.addEventListener("pagehide", stop);
 window.addEventListener("pageshow", start);
 if ("serviceWorker" in navigator) void navigator.serviceWorker.register("./sw.js").catch(() => {});
+
 
