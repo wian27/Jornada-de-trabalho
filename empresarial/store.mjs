@@ -1,5 +1,6 @@
 import { DatabaseSync } from 'node:sqlite';
 import { randomUUID, createHash } from 'node:crypto';
+import { analyzePointAlerts } from './point-alerts.mjs';
 
 export class AppError extends Error {
   constructor(status, message) { super(message); this.status = status; }
@@ -122,6 +123,19 @@ export function createStore(filename) {
       BEGIN SELECT RAISE(ABORT,'Marcação original não pode ser alterada'); END;
     CREATE TRIGGER IF NOT EXISTS punches_no_delete BEFORE DELETE ON punches
       BEGIN SELECT RAISE(ABORT,'Marcação original não pode ser excluída'); END;
+    CREATE TABLE IF NOT EXISTS point_alerts (
+      id TEXT PRIMARY KEY, company_id TEXT NOT NULL, uid TEXT NOT NULL,
+      alert_key TEXT NOT NULL, code TEXT NOT NULL, anchor_id TEXT NOT NULL,
+      anchor_at TEXT NOT NULL, local_day TEXT NOT NULL, reason TEXT NOT NULL,
+      created_at TEXT NOT NULL, resolved_at TEXT,
+      UNIQUE(company_id,uid,alert_key),
+      FOREIGN KEY(company_id,uid) REFERENCES members(company_id,uid)
+    );
+    CREATE TABLE IF NOT EXISTS point_alert_reads (
+      alert_id TEXT NOT NULL REFERENCES point_alerts(id), rh_uid TEXT NOT NULL,
+      read_at TEXT NOT NULL, PRIMARY KEY(alert_id,rh_uid)
+    );
+    CREATE INDEX IF NOT EXISTS point_alerts_company ON point_alerts(company_id,resolved_at,created_at);
     CREATE INDEX IF NOT EXISTS members_uid ON members(uid);
     CREATE INDEX IF NOT EXISTS corrections_company ON corrections(company_id,created_at);
   `);
@@ -151,8 +165,67 @@ export function createStore(filename) {
       return company(c);
     });
   }
+  function scanCompanyAlerts(c,nowMs=Date.now()){
+    const stamp=new Date(nowMs).toISOString();
+    let skipped=0;
+    for(const worker of all("SELECT uid FROM members WHERE company_id=? AND role='motorista' AND status!='convidado'",c)){
+      const u=worker.uid;
+      // Complete effective history for each worker in this pilot: never resolve on a truncated scan.
+      const events=all(`SELECT 'p:'||p.event_id AS id,p.event_type,p.captured_at AS at,p.offset_minutes,p.received_at AS available_at
+        FROM punches p WHERE p.company_id=? AND p.uid=? AND NOT EXISTS (
+          SELECT 1 FROM punch_adjustments a WHERE a.company_id=p.company_id AND a.uid=p.uid AND a.original_event_id=p.event_id)
+        UNION ALL
+        SELECT 'a:'||id,event_type,effective_at,offset_minutes,approved_at
+        FROM punch_adjustments WHERE company_id=? AND uid=?
+        ORDER BY at,id LIMIT 20001`,c,u,c,u);
+      if(events.length>20000){skipped++;continue;}
+      const found=analyzePointAlerts(events,{nowMs});
+      const keys=new Set(found.map(a=>a.key));
+      const existing=all('SELECT id,alert_key,resolved_at FROM point_alerts WHERE company_id=? AND uid=?',c,u);
+      const byKey=new Map(existing.map(a=>[a.alert_key,a]));
+      for(const a of found){
+        const old=byKey.get(a.key);
+        if(old&&!old.resolved_at){
+          run('UPDATE point_alerts SET reason=? WHERE id=?',a.reason,old.id);continue;
+        }
+        if(!a.ready)continue;
+        if(old){
+          run('UPDATE point_alerts SET reason=?,resolved_at=NULL,created_at=? WHERE id=?',a.reason,stamp,old.id);
+          run('DELETE FROM point_alert_reads WHERE alert_id=?',old.id);
+        }else run('INSERT INTO point_alerts VALUES (?,?,?,?,?,?,?,?,?,?,NULL)',randomUUID(),c,u,a.key,a.code,a.anchor_id,a.anchor_at,a.local_day,a.reason,stamp);
+      }
+      for(const a of existing)if(!a.resolved_at&&!keys.has(a.alert_key))run('UPDATE point_alerts SET resolved_at=? WHERE id=?',stamp,a.id);
+    }
+    return skipped;
+  }
   return {
     close: () => db.close(), provision,
+    scanAllAlerts(nowMs=Date.now()){
+      for(const c of all('SELECT id FROM companies'))tx(()=>scanCompanyAlerts(c.id,nowMs));
+    },
+    pointAlerts(c,u,{resolved=false,nowMs=Date.now()}={}){
+      return tx(()=>{
+        member(c,u,true,'rh');
+        const skipped=scanCompanyAlerts(c,nowMs);
+        const rows=all(`SELECT a.*,m.profile,r.read_at FROM point_alerts a
+          JOIN members m ON m.company_id=a.company_id AND m.uid=a.uid
+          LEFT JOIN point_alert_reads r ON r.alert_id=a.id AND r.rh_uid=?
+          WHERE a.company_id=? AND a.resolved_at IS ${resolved?'NOT ':''}NULL
+          ORDER BY a.created_at DESC,a.id LIMIT 101`,u,c);
+        const counts=get(`SELECT COUNT(*) AS open,SUM(CASE WHEN r.read_at IS NULL THEN 1 ELSE 0 END) AS unread
+          FROM point_alerts a LEFT JOIN point_alert_reads r ON r.alert_id=a.id AND r.rh_uid=?
+          WHERE a.company_id=? AND a.resolved_at IS NULL`,u,c);
+        return {open:counts.open,unread:counts.unread??0,skipped,truncated:rows.length>100,alerts:rows.slice(0,100).map(({profile,...a})=>({...a,driver_name:JSON.parse(profile).name,registration:JSON.parse(profile).registration}))};
+      });
+    },
+    readPointAlert(c,u,id){
+      return tx(()=>{
+        member(c,u,true,'rh');
+        if(!get('SELECT id FROM point_alerts WHERE company_id=? AND id=?',c,id))fail(404,'Notificação indisponível.');
+        run('INSERT OR IGNORE INTO point_alert_reads VALUES (?,?,?)',id,u,now());
+        return {ok:true};
+      });
+    },
     listMemberships(u) {
       return all('SELECT m.company_id,m.role,m.status,m.accepted_at,m.ended_at,c.name FROM members m JOIN companies c ON c.id=m.company_id WHERE m.uid=? ORDER BY c.name',u);
     },

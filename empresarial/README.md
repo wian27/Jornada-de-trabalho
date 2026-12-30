@@ -1,4 +1,4 @@
-# Jornada na Estrada Empresarial — fases 1, 2 e 3: Minha Empresa, marcações e painel de ponto
+# Jornada na Estrada Empresarial — fases 1 a 4: Minha Empresa, marcações, painel de ponto e notificações
 
 Módulo independente de validação. A empresa utiliza um painel de ponto, não o monitoramento pessoal do motorista. O Jornada na Estrada pessoal permanece exclusivo do motorista, inclusive quando não existe vínculo empresarial. Não altera os cronômetros, APK, site pessoal, regras do Firestore ou banco de dados existente. A autenticação reaproveita as contas Firebase, mas os dados empresariais ficam num banco SQLite separado para o piloto.
 
@@ -64,12 +64,21 @@ Os testes da fase 2 simulam falta de confirmação após commit, reenvio idempot
 - A migração adiciona campos novos sem apagar registros antigos. Solicitações históricas sem referência/fuso verificáveis não são aplicadas automaticamente; o RH deve recusar e solicitar novo pedido quando pendente.
 - Os testes incluem isolamento por empresa e colaborador, rejeição de GPS na API, datas locais, inclusão, correção/recusa, migração e imutabilidade dos ajustes, exportação CSV. A UI foi preparada, mas ainda precisa de homologação em navegador e Android.
 
+## Fase 4 — notificações de possíveis irregularidades e lembretes pessoais
+
+- A central do RH analisa exclusivamente as marcações empresariais sincronizadas e os ajustes aprovados; identifica início/fim de jornada ou pausa aparentemente ausentes, inclusive sequências que atravessam a meia-noite. Não gera pontos, não classifica infrações legais e não efetua desconto nem decisão automática de RH.
+- Margem inicial de 30 minutos após o recebimento da evidência, para sincronização e envio fora de ordem. Uma jornada sem encerramento por 18 horas (mais margem) recebe aviso de conferência; esse parâmetro conservador é uma heurística operacional do piloto, não um limite legal. Ainda não há escala oficial configurada, portanto não se identifica um dia inteiro sem pontos, nem a ausência de um par inteiro de intervalo sem outra evidência.
+- Análise a cada cinco minutos no processo do servidor, e ao consultar a central; a página do RH atualiza a cada minuto enquanto visível. Alertas persistem no SQLite, são deduplicados por colaborador/empresa/evidência, têm leitura individual por RH, resolvem quando a incoerência desaparece (ponto tardio ou ajuste aprovado) e voltam a ficar não lidos se reaparecerem. Lido não significa regularizado. Escopo exclusivo RH ativo da própria empresa. O piloto analisa histórico completo com limite de 20.000 eventos por colaborador; se excedido, sinaliza análise incompleta e não resolve alertas com dados truncados. A lista mostra até 100 por categoria; não há push, e-mail ou WhatsApp nesta versão do painel.
+- Motorista pode cadastrar até 30 lembretes recorrentes por vínculo neste aparelho, selecionando tipo de marcação, horário, dias da semana e antecedência (0, 5, 10, 15, 30 ou 60 minutos). Pode pausar, reativar e excluir. Horários seguem o relógio/fuso local atual do aparelho. A programação e o controle de disparos ficam no armazenamento local por conta e empresa: não são enviados nem disponibilizados ao RH. Lembrete não cria ponto, não confirma que houve esquecimento e não monitora GPS.
+- Lembretes web são verificados a cada 15 segundos com tolerância de cinco minutos para disparo, enquanto a sessão e a página do vínculo estão em execução, inclusive sem rede. Há aviso interno e, se permitido e disponível, notificação via service worker. Não são alarmes de sistema agendados: fechar a página, encerrar sessão, trocar de vínculo, suspensão do navegador/Android ou apagar dados pode impedir avisos. Alarme nativo em segundo plano com permissões e teste real é a próxima etapa para entrega com app fechado. Notificações do RH e lembretes do motorista não se comunicam.
+- Testes automatizados cobrem sequência, tolerância, meia-noite, isolamento, leitura, regularização por sincronização/ajuste, recorrência, antecedência entre dias, pausa, armazenamento e deduplicação de lembretes. Ainda não se validou interface, permissão real do navegador ou entrega em Android.
+
 ## Próximas etapas antes de uso real
 
 - Validação de login contra um ambiente Firebase de teste, teste visual e avaliação mobile.
 - Hospedagem de homologação HTTPS, configuração de segurança, rate limiting, backup/recuperação, retenção/LGPD, tratamento de incidentes e integração de exclusão/encerramento de conta.
 - Administração de empresas e RH por master auditado; atualização funcional, recontratação e gestão de veículos com cadastro próprio.
-- Documentos PDF e comprovantes oficiais assinados, anexos e notificações de ponto; classificação e requisitos técnicos/trabalhistas a validar.
+- Documentos PDF e comprovantes oficiais assinados, anexos, escala oficial, paginação da central e entrega nativa de lembretes; classificação e requisitos técnicos/trabalhistas a validar.
 - Fluxo explícito de resolução de pontos rejeitados, nova revisão de ajuste já aprovado, e validação trabalhista e de segurança antes de operar como ponto oficial. Cronômetros e alertas preventivos de direção evoluem apenas no aplicativo pessoal do motorista.
 - Integração opcional com RH do WS Gestão ERP, somente para vínculos e registros de ponto autorizados. Nenhuma integração de telemetria com o painel empresarial.
 

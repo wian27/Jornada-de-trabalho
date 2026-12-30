@@ -5,7 +5,7 @@ import { fileURLToPath } from 'node:url';
 import { AppError, createStore, code } from './store.mjs';
 import { firebaseVerifier } from './auth.mjs';
 const root=dirname(fileURLToPath(import.meta.url));
-const assets={'/':['index.html','text/html; charset=utf-8'],'/app.js':['app.js','text/javascript; charset=utf-8'],'/style.css':['style.css','text/css; charset=utf-8'],'/punch-queue.js':['punch-queue.js','text/javascript; charset=utf-8'],'/sw.js':['sw.js','text/javascript; charset=utf-8'],'/statement-export.js':['statement-export.js','text/javascript; charset=utf-8']};
+const assets={'/':['index.html','text/html; charset=utf-8'],'/app.js':['app.js','text/javascript; charset=utf-8'],'/style.css':['style.css','text/css; charset=utf-8'],'/punch-queue.js':['punch-queue.js','text/javascript; charset=utf-8'],'/sw.js':['sw.js','text/javascript; charset=utf-8'],'/statement-export.js':['statement-export.js','text/javascript; charset=utf-8'],'/reminders.js':['reminders.js','text/javascript; charset=utf-8']};
 export function readConfig(){
   let c={};try{c=JSON.parse(readFileSync(resolve(root,'../dist/versao/config.json'),'utf8'));}catch{}
   return {firebaseApiKey:process.env.FIREBASE_API_KEY||c.firebaseApiKey,firebaseProjectId:process.env.FIREBASE_PROJECT_ID||c.firebaseProjectId};
@@ -38,6 +38,7 @@ export function createApp({store,verify,config}){
       const c=code(p[1]),action=p[2]??'';
       if(method==='GET'&&!action)return json(res,200,store.detail(c,u.uid));
       if(method==='GET'&&action==='punches')return json(res,200,store.listPunches(c,u.uid,url.searchParams.get('cursor')));
+      if(method==='GET'&&action==='alerts')return json(res,200,store.pointAlerts(c,u.uid,{resolved:url.searchParams.get('resolved')==='1'}));
       if(method==='GET'&&action==='statement')return json(res,200,store.statement(c,u.uid,{from:url.searchParams.get('from'),to:url.searchParams.get('to'),memberId:url.searchParams.get('member')}));
       if(method!=='POST')return json(res,405,{error:'Método indisponível.'});
       const b=await body(req);
@@ -47,6 +48,7 @@ export function createApp({store,verify,config}){
       else if(action==='end')result=store.end(c,u.uid,b.uid);
       else if(action==='profile')result=store.updateCompany(c,u.uid,b);
       else if(action==='punches')result=store.recordPunch(c,u.uid,b);
+      else if(/^alerts\/[a-f0-9-]{36}\/read$/.test(action))result=store.readPointAlert(c,u.uid,action.split('/')[1]);
       else if(action==='corrections')result=store.requestCorrection(c,u.uid,b);
       else if(/^corrections\/[a-f0-9-]{36}\/review$/.test(action))result=store.review(c,u.uid,action.split('/')[1],b);
       else return json(res,404,{error:'Operação não encontrada.'});
@@ -62,4 +64,6 @@ if(process.argv[1]&&resolve(process.argv[1])===fileURLToPath(import.meta.url)){
   const port=Number(process.env.PORT||8080),host=process.env.HOST||'127.0.0.1';
   const app=createApp({store,verify,config});
   app.listen(port,host,()=>console.log('Jornada Empresarial em '+host+':'+port));
+  const scan=()=>{try{store.scanAllAlerts();}catch(e){console.error('Falha na análise de pontos:',e.name);}};
+  scan();setInterval(scan,5*60000).unref();
 }

@@ -1,5 +1,6 @@
 import { createIndexedQueue, capturePunch, flushQueue, validReceipt } from './punch-queue.js';
 import { makeStatementCsv } from './statement-export.js';
+import { REMINDER_TYPES,WEEKDAYS,validateReminder,reminderKey,loadReminders,saveReminders,dueReminders,claimReminder } from './reminders.js';
 const $=id=>document.getElementById(id);
 const el=(tag,txt='',cls='')=>{const n=document.createElement(tag);if(txt)n.textContent=txt;if(cls)n.className=cls;return n;};
 const append=(p,...children)=>{p.append(...children);return p;};
@@ -9,9 +10,9 @@ const kinds={inicio_jornada:'Início de jornada',inicio_refeicao:'Início de ref
 const fmt=s=>s?new Date(s).toLocaleString('pt-BR'):'—';
 let token='',me=null,selected='',epoch=0,config;
 const queue=createIndexedQueue();
-let syncing=false,punchView=null,captureBusy=false,correctionEditor=null;
+let syncing=false,punchView=null,captureBusy=false,correctionEditor=null,alertView=null,reminderView=null,reminderBusy=false;
 function status(message='',error=false){$('status').hidden=!message;$('status').textContent=message;$('status').classList.toggle('error',error);}
-function logout(message=''){epoch++;token='';me=null;selected='';punchView=null;correctionEditor=null;$('brandName').textContent='Jornada na Estrada';$('brandCaption').textContent='Registro de ponto';$('dashboard').hidden=true;$('logout').hidden=true;$('loginPanel').hidden=false;$('companyPanel').replaceChildren();$('companies').replaceChildren();$('login').reset();status(message);}
+function logout(message=''){alertView=null;reminderView=null;epoch++;token='';me=null;selected='';punchView=null;correctionEditor=null;$('brandName').textContent='Jornada na Estrada';$('brandCaption').textContent='Registro de ponto';$('dashboard').hidden=true;$('logout').hidden=true;$('loginPanel').hidden=false;$('companyPanel').replaceChildren();$('companies').replaceChildren();$('login').reset();status(message);}
 async function api(path,body){
   const sessionEpoch=epoch;
   const response=await fetch('/api'+path,{method:body===undefined?'GET':'POST',headers:{Authorization:'Bearer '+token,...(body===undefined?{}:{'Content-Type':'application/json'})},body:body===undefined?undefined:JSON.stringify(body),signal:AbortSignal.timeout(15000)});
@@ -58,7 +59,7 @@ function form(fields,label,action){
   f.addEventListener('submit',ev=>{ev.preventDefault();void busy(b,async()=>{await action(Object.fromEntries(new FormData(f)));});});return f;
 }
 async function load(){
-  const c=selected,p=$('companyPanel');
+  const c=selected,p=$('companyPanel');alertView=null;reminderView=null;
   if(!c){p.replaceChildren();punchView=null;correctionEditor=null;$('dashboardTitle').textContent='Minha Empresa';$('brandName').textContent='Jornada na Estrada';$('brandCaption').textContent='Registro de ponto';$('identity').hidden=false;return;}
   if(punchView?.company!==c){p.replaceChildren();punchView=null;}
   const d=await api('/companies/'+encodeURIComponent(c));if(c!==selected)return;p.replaceChildren();punchView=null;render(d,c,p);
@@ -77,8 +78,9 @@ function render(d,c,p){
   if(member.status==='convidado'){
     const card=section('Confirme seu vínculo');append(card,el('p','Você recebeu um convite desta empresa. Revise seus dados antes de confirmar.'),item('Colaborador',profile.name),item('Matrícula',profile.registration),button('Aceitar vínculo',ev=>{if(confirm('Confirmar seu vínculo com '+company.name+'?'))void busy(ev.currentTarget,()=>mutate(c,'accept',{},'Vínculo confirmado.'));},'primary'));p.append(card);return;
   }
-  if(admin&&member.status==='ativo')p.append(statementSection(d,c));
+  if(admin&&member.status==='ativo')p.append(alertSection(c),statementSection(d,c));
   if(member.status==='ativo'||(member.status==='encerrado'&&member.role==='motorista'))p.append(punchSection(d,c));
+  if(!admin&&member.status==='ativo')p.append(reminderSection(c));
   if(!admin&&(member.status==='ativo'||member.status==='encerrado'))p.append(statementSection(d,c));
   const functional=section('Meus dados funcionais');functional.append(append(el('div','','grid'),item('Colaborador',profile.name),item('Matrícula',profile.registration),item('Cargo',profile.cargo),item('Admissão',profile.admission),item('Unidade',profile.unit)));p.append(functional);
   if(member.status==='encerrado'){p.append(append(section('Histórico de vínculo'),el('p','Encerrado em '+fmt(member.ended_at)+'. Novas solicitações estão indisponíveis.')));p.append(corrections(d,c,false));return;}
@@ -93,6 +95,99 @@ function render(d,c,p){
   }else{
     p.append(correctionSection(c),corrections(d,c,false));
   }
+}
+function alertSection(c){
+  const card=section('Notificações de ponto','point-alert-card');
+  const note=el('p','Consultando pendências…','muted'), rows=el('div');
+  const filterLabel=field('alert_status','Exibir',{options:{open:'Pendências abertas',resolved:'Regularizadas'},value:'open'}),filter=filterLabel.querySelector('select');
+  const view={company:c,card,note,rows,filter,loading:false};alertView=view;
+  filter.addEventListener('change',()=>{view.rows.replaceChildren();void refreshAlerts(view);});
+  append(card,note,filterLabel,button('Atualizar notificações',()=>refreshAlerts(view),'quiet'),rows,
+    el('p','Possíveis omissões, não infrações confirmadas. A análise considera apenas pontos recebidos e ajustes aprovados; dias sem nenhuma marcação exigem escala cadastrada.','note'));
+  void refreshAlerts(view);return card;
+}
+async function refreshAlerts(view=alertView){
+  if(!view||view!==alertView||view.company!==selected||view.loading||!navigator.onLine)return;
+  view.loading=true;const resolved=view.filter.value==='resolved';
+  try{
+    const data=await api('/companies/'+encodeURIComponent(view.company)+'/alerts'+(resolved?'?resolved=1':''));
+    if(view!==alertView||view.company!==selected||resolved!==(view.filter.value==='resolved'))return;
+    view.note.textContent=data.open+' pendência(s) aberta(s) · '+data.unread+' não lida(s)'+(data.skipped?' · Análise incompleta para '+data.skipped+' colaborador(es)':'');
+    view.rows.replaceChildren();
+    if(!data.alerts.length)view.rows.append(el('p','Nenhuma notificação nesta categoria.','muted'));
+    for(const a of data.alerts){
+      const row=append(el('article','','item'),append(el('div','','row'),el('strong',a.driver_name||a.uid),el('span',a.resolved_at?'Regularizada':a.read_at?'Lida':'Nova','pill '+(a.resolved_at||a.read_at?'':'pending'))),
+        el('p',a.local_day.split('-').reverse().join('/')+(a.registration?' · Matrícula '+a.registration:''),'subtle'),el('p',a.reason));
+      if(a.resolved_at)row.append(el('p','Regularizada em '+fmt(a.resolved_at),'subtle'));
+      if(!a.read_at)row.append(button('Marcar como lida',ev=>busy(ev.currentTarget,async()=>{
+        await api('/companies/'+encodeURIComponent(view.company)+'/alerts/'+a.id+'/read',{});await refreshAlerts(view);
+      }),'quiet'));
+      view.rows.append(row);
+    }
+    if(data.truncated)view.rows.append(el('p','Exibindo as 100 notificações mais recentes desta categoria.','note'));
+  }catch{if(view===alertView)view.note.textContent='Não foi possível atualizar as notificações.';}
+  finally{view.loading=false;if(view===alertView&&resolved!==(view.filter.value==='resolved'))void refreshAlerts(view);}
+}
+function reminderSection(c){
+  const card=section('Meus lembretes de ponto','reminder-card'),key=reminderKey(me.uid,c);
+  const list=el('div'),note=el('p','Horários locais do aparelho. Programação privada, não enviada à empresa.','muted'),banner=el('div','','reminder-banner');banner.hidden=true;
+  const view={key,uid:me.uid,company:c,card,banner,list,rows:[]};reminderView=view;
+  const permissionNote=el('p','','subtle');
+  function permissionStatus(){
+    permissionNote.textContent=!('Notification' in window)?'Este navegador não oferece notificações do sistema.':Notification.permission==='granted'?'Notificações do sistema permitidas.':Notification.permission==='denied'?'Notificações bloqueadas nas configurações do navegador.':'Ative as notificações para receber avisos do sistema enquanto a página estiver em execução.';
+  }
+  function draw(){
+    list.replaceChildren();
+    if(!view.rows.length)list.append(el('p','Nenhum lembrete programado.','muted'));
+    for(const r of view.rows){
+      const row=append(el('div','','item'),append(el('div','','row'),el('strong',r.time+' · '+kinds[r.type]),el('span',r.enabled?'Ativo':'Pausado','pill '+(r.enabled?'':'ended'))),
+        el('p',r.days.map(d=>WEEKDAYS[d]).join(', ')+' · '+(r.advance?r.advance+' min antes':'No horário'),'subtle'),
+        append(el('div','','actions'),button(r.enabled?'Pausar':'Reativar',ev=>busy(ev.currentTarget,async()=>save(view.rows.map(x=>x.id===r.id?{...x,enabled:!x.enabled}:x))),'quiet'),
+          button('Excluir',ev=>busy(ev.currentTarget,async()=>{if(confirm('Excluir este lembrete?'))save(view.rows.filter(x=>x.id!==r.id));}),'danger')));
+      list.append(row);
+    }
+  }
+  function save(rows){view.rows=saveReminders(localStorage,key,rows);draw();}
+  let available=true;
+  try{view.rows=loadReminders(localStorage,key);}catch{available=false;note.textContent='Programação local indisponível. Verifique o armazenamento deste navegador.';}
+  const dayBox=el('fieldset','','reminder-days');dayBox.append(el('legend','Dias da semana'));
+  for(let i=0;i<7;i++){const check=el('input');check.type='checkbox';check.name='weekday';check.value=String(i);check.checked=i>0&&i<6;dayBox.append(append(el('label'),check,el('span',WEEKDAYS[i])));}
+  const types=Object.fromEntries(REMINDER_TYPES.map(k=>[k,kinds[k]]));
+  const f=form([field('type','Tipo de ponto',{options:types,value:'inicio_jornada'}),field('time','Horário da marcação',{type:'time',required:true}),dayBox,field('advance','Antecedência',{options:{0:'No horário',5:'5 minutos antes',10:'10 minutos antes',15:'15 minutos antes',30:'30 minutos antes',60:'1 hora antes'},value:'10'})],'Adicionar lembrete',async b=>{
+    const days=[...dayBox.querySelectorAll('input:checked')].map(x=>Number(x.value));
+    const r=validateReminder({id:crypto.randomUUID(),type:b.type,time:b.time,days,advance:Number(b.advance),enabled:true});
+    save([...view.rows,r]);status('Lembrete salvo neste dispositivo.');await checkReminders();
+  });
+  if(!available)for(const control of f.querySelectorAll('input,select,button'))control.disabled=true;
+  const enable=button('Ativar notificações do aparelho',ev=>busy(ev.currentTarget,async()=>{
+    if(!('Notification' in window))throw Error('Notificações indisponíveis neste navegador.');
+    await Notification.requestPermission();permissionStatus();
+  }),'quiet');
+  enable.disabled=!('Notification' in window);permissionStatus();draw();
+  append(card,note,banner,enable,permissionNote,list,f,el('p','Esta versão web verifica lembretes enquanto a página e a sessão estão ativas. Com o app fechado ou suspenso pelo Android, o aviso pode não chegar; alarmes nativos serão necessários para essa garantia. Não registra pontos automaticamente.','note'));
+  return card;
+}
+async function checkReminders(){
+  const view=reminderView;
+  if(!view||view.uid!==me?.uid||view.company!==selected||!view.card.isConnected||reminderBusy)return;
+  reminderBusy=true;
+  try{
+    const rows=loadReminders(localStorage,view.key);
+    for(const due of dueReminders(rows)){
+      if(view!==reminderView||view.uid!==me?.uid)break;
+      const claim=()=>claimReminder(localStorage,view.key,due.occurrence);
+      const granted=navigator.locks?await navigator.locks.request(view.key+':lock',claim):claim();
+      if(!granted||view!==reminderView||view.uid!==me?.uid)continue;
+      const message='Lembrete: '+kinds[due.reminder.type]+' às '+due.reminder.time+'. Confira a marcação quando for seguro.';
+      view.banner.hidden=false;view.banner.append(append(el('div','','item'),el('strong',message),button('Dispensar',ev=>{ev.currentTarget.parentElement.remove();if(!view.banner.children.length)view.banner.hidden=true;},'quiet')));
+      if('Notification' in window&&Notification.permission==='granted'){
+        try{const registration=await navigator.serviceWorker?.getRegistration();
+          if(view===reminderView&&registration)await registration.showNotification('Lembrete de ponto',{body:message,tag:'jornada:'+due.occurrence});
+        }catch{/* In-app alert remains visible. */}
+      }
+    }
+  }catch{/* Storage may be blocked. No reminder is claimed without persistence. */}
+  finally{reminderBusy=false;}
 }
 function corrections(d,c,admin){
   const s=section(admin?'Solicitações dos colaboradores':'Minhas solicitações');if(!d.corrections.length)s.append(el('p','Nenhuma solicitação registrada.','muted'));
@@ -331,3 +426,6 @@ window.addEventListener('online',()=>{if(!me)void loadConfig();else {void syncPu
 window.addEventListener('offline',()=>{if(punchView)void refreshPunchRows(punchView);});
 document.addEventListener('visibilitychange',()=>{if(!document.hidden&&me){void syncPunches();if(punchView)void loadPunchHistory(punchView);}});
 setInterval(()=>{if(me&&navigator.onLine)void syncPunches();},30000);
+setInterval(()=>void checkReminders(),15000);
+setInterval(()=>{if(!document.hidden)void refreshAlerts();},60000);
+document.addEventListener('visibilitychange',()=>{if(!document.hidden){void checkReminders();void refreshAlerts();}});
