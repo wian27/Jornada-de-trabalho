@@ -368,8 +368,8 @@ function prepareCorrection(row,c){
   e.card.scrollIntoView({block:'start',behavior:'smooth'});e.form.elements.reason.focus({preventScroll:true});
 }
 function localDate(date){return new Date(date.getTime()-date.getTimezoneOffset()*60000).toISOString().slice(0,10);}
-const calendarLabels={trabalhado:'Trabalhado',folga:'Folga confirmada',pendente:'Folga solicitada',conflito:'Divergência',sem_registro:'Sem registro'};
-const offLabels={pendente:'Aguardando RH',confirmada:'Confirmada',recusada:'Recusada',cancelada:'Cancelada'};
+const calendarLabels={trabalhado:'Trabalhado',folga:'Folga registrada',pendente:'Lançamento solicitado',conflito:'Divergência',sem_registro:'Sem registro'};
+const offLabels={pendente:'Aguardando lançamento pelo RH',confirmada:'Registrada',recusada:'Pedido antigo não lançado',cancelada:'Cancelada'};
 function calendarSection(d,c){
   const admin=d.member.role==='rh',card=section('Calendário de jornada','calendar-card');
   const workers=(d.members??[]).filter(m=>m.role==='motorista'&&m.status!=='convidado');
@@ -381,7 +381,7 @@ function calendarSection(d,c){
   const statusLine=el('p','','subtle');
   let revision=0,data=null,selectedDay=today,loading=false,writing=false,month=today.slice(0,7);
   const legend=el('div','','calendar-legend');
-  for(const [key,label] of [['trabalhado','Trabalhado'],['folga','Folga'],['pendente','Solicitada'],['conflito','Divergência'],['sem_registro','Sem registro']])
+  for(const [key,label] of [['trabalhado','Trabalhado'],['folga','Folga'],['pendente','A lançar'],['conflito','Divergência'],['sem_registro','Sem registro']])
     legend.append(append(el('span','','calendar-legend-item'),el('i','','calendar-dot cal-'+key),el('span',label)));
   const prev=button('‹',()=>changeMonth(-1),'quiet calendar-nav'),next=button('›',()=>changeMonth(1),'quiet calendar-nav');
   prev.setAttribute('aria-label','Mês anterior');next.setAttribute('aria-label','Próximo mês');
@@ -418,7 +418,7 @@ function calendarSection(d,c){
     const {totals}=data,scheduled=data.days.filter(day=>day.status==='folga'&&day.day>today).length;
     summary.replaceChildren(
       append(el('div','','calendar-total'),el('strong',String(totals.worked),'calendar-total-worked'),el('span','Dias trabalhados')),
-      append(el('div','','calendar-total'),el('strong',String(totals.off),'calendar-total-off'),el('span','Folgas confirmadas'),...(scheduled?[el('small',scheduled+' programada(s)')]:[])));
+      append(el('div','','calendar-total'),el('strong',String(totals.off),'calendar-total-off'),el('span','Dias de folga'),...(scheduled?[el('small',scheduled+' programada(s)')]:[])));
     grid.replaceChildren();
     for(const w of ['Seg','Ter','Qua','Qui','Sex','Sáb','Dom'])grid.append(el('span',w,'calendar-weekday'));
     const weekday=(new Date(data.period.from+'T00:00:00Z').getUTCDay()+6)%7;
@@ -435,7 +435,7 @@ function calendarSection(d,c){
     }
     pendingList.replaceChildren();
     if(admin&&data.pending_count){
-      const list=el('details','','statement-group');list.append(el('summary','Folgas aguardando decisão neste mês ('+data.pending_count+')'));
+      const list=el('details','','statement-group');list.append(el('summary','Pedidos de lançamento neste mês ('+data.pending_count+')'));
       for(const p of data.pending)list.append(button(p.name+' · '+p.day.split('-').reverse().join('/'),()=>{if(![...memberSelect.options].some(o=>o.value===p.uid)){status('Colaborador fora da lista atual. Atualize o painel.',true);return;}memberSelect.value=p.uid;selectedDay=p.day;void loadCalendar();},'quiet calendar-request'));
       if(data.pending_count>data.pending.length)list.append(el('p','Exibindo até 100 solicitações.','note'));
       pendingList.append(list);
@@ -448,7 +448,7 @@ function calendarSection(d,c){
     writing=true;
     try{
       await api('/companies/'+encodeURIComponent(c)+'/calendar/day-off',{member_id:member,day:day.day,action,note,version:day.off?.version??0});
-      if(current()&&r===revision){await loadCalendar();status('Calendário atualizado.');}
+      if(current()&&r===revision){await loadCalendar();status(action==='registrar'?'Folga registrada.':action==='solicitar'?'Pedido de lançamento enviado ao RH.':'Registro cancelado.');}
     }catch(e){
       if(current()&&r===revision){if(e.status===409)await loadCalendar();status(e.message,true);}
     }finally{writing=false;}
@@ -457,7 +457,7 @@ function calendarSection(d,c){
     detail.replaceChildren();
     const day=data?.days.find(x=>x.day===selectedDay);if(!day)return;
     append(detail,append(el('div','','row'),el('h3',day.day.split('-').reverse().join('/')),el('span',stateDay(day),'calendar-state cal-'+day.status)));
-    if(day.status==='conflito')detail.append(el('p','Existem pontos neste dia e uma folga confirmada. Os pontos continuam preservados; o RH deve conferir.','clock-warning'));
+    if(day.status==='conflito')detail.append(el('p','Existem pontos neste dia e uma folga registrada. Os pontos continuam preservados; o RH deve conferir.','clock-warning'));
     if(day.alert_count||day.points.some(p=>p.clock_status==='revisar'))detail.append(el('p','Há marcações a conferir. Consulte o espelho e as pendências de ponto.','clock-warning'));
     if(day.points.length){
       for(const p of day.points)detail.append(append(el('div','','calendar-point'),el('strong',kinds[p.event_type]??p.event_type),el('span',localTime(p.at,p.offset_minutes)+(p.source==='ajuste'?' · Ajuste aprovado':''),'subtle')));
@@ -465,24 +465,23 @@ function calendarSection(d,c){
     if(day.off){
       detail.append(el('p','Folga: '+offLabels[day.off.status],'subtle'));
       if(day.off.request_note)detail.append(el('p',day.off.request_note,'subtle'));
-      if(day.off.decision_note)detail.append(el('p','Parecer: '+day.off.decision_note,'subtle'));
+      if(day.off.status==='confirmada')detail.append(el('p','Lançada por: '+(day.off.updated_by===data.worker.uid?'Motorista':'RH'),'subtle'));
+      if(day.off.decision_note)detail.append(el('p','Observação do lançamento/correção: '+day.off.decision_note,'subtle'));
     }
     if(data.worker.status!=='ativo')return;
     const previous=day.off?.status,actions=[];
-    if(admin){
-      if(previous!=='confirmada')actions.push(['confirmar','Confirmar folga','primary']);
-      if(previous==='pendente')actions.push(['recusar','Recusar solicitação','quiet']);
-      if(['pendente','confirmada'].includes(previous))actions.push(['cancelar','Cancelar registro de folga','danger']);
-    }else{
-      if(!previous||['recusada','cancelada'].includes(previous))actions.push(['solicitar','Solicitar folga','primary']);
-      if(previous==='pendente')actions.push(['cancelar','Cancelar solicitação','quiet']);
-    }
+    if(previous!=='confirmada')actions.push(['registrar',previous==='pendente'?(admin?'Concluir lançamento':'Lançar agora'):'Registrar folga','primary']);
+    if(!admin&&(!previous||['recusada','cancelada'].includes(previous)))actions.push(['solicitar','Pedir lançamento ao RH','quiet']);
+    if(['pendente','confirmada'].includes(previous))actions.push(['cancelar',previous==='pendente'?'Cancelar pedido':(admin?'Corrigir registro de folga':'Cancelar registro de folga'),'danger']);
     if(!actions.length)return;
     const noteLabel=field('note','Observação (opcional)',{type:'textarea',max:500}),note=noteLabel.querySelector('textarea');
     const row=el('div','','actions');
     for(const [action,label,cls] of actions)row.append(button(label,ev=>busy(ev.currentTarget,async()=>{
-      if(action==='confirmar'&&day.points.length&&!confirm('Existem marcações neste dia. Confirmar a folga manterá uma divergência visível. Continuar?'))return;
-      if(action==='cancelar'&&!confirm('Cancelar esta folga ou solicitação?'))return;
+      if(action==='registrar'&&day.points.length&&!confirm('Existem marcações neste dia. Registrar a folga manterá uma divergência visível. Continuar?'))return;
+      if(action==='cancelar'){
+        if(admin&&!note.value.trim())throw Error('Informe na observação o motivo da correção ou do cancelamento do pedido.');
+        if(!confirm('Cancelar este registro ou pedido de lançamento? Os pontos não serão alterados.'))return;
+      }
       await changeOff(day,action,note.value);
     }),cls));
     append(detail,noteLabel,row);
@@ -491,7 +490,7 @@ function calendarSection(d,c){
   memberSelect?.addEventListener('change',()=>{void loadCalendar();});
   if(memberLabel)card.append(memberLabel);
   append(card,append(el('div','','calendar-toolbar'),prev,monthName,next),append(el('div','','calendar-picker'),monthInput,refreshButton),summary,grid,legend,pendingList,statusLine,detail,
-    el('p','Dias trabalhados = datas com ponto empresarial confirmado ou ajuste aprovado. Folgas confirmadas em azul; divergências com pontos contam como dia com marcação, não como folga. Dias sem registros não são considerados faltas ou folgas automaticamente. Marcações ainda não sincronizadas não entram na contagem.','note'));
+    el('p','Dias trabalhados = datas com ponto empresarial confirmado ou ajuste aprovado. Folgas registradas em azul, sem aprovação do RH; divergências com pontos contam como dia com marcação, não como folga. Dias sem registros não são considerados faltas ou folgas automaticamente. Marcações ainda não sincronizadas não entram na contagem.','note'));
   calendarView={refresh:()=>{if(current()&&!loading&&!writing&&!detail.querySelector('textarea')?.value.trim())return loadCalendar();}};
   void loadCalendar();return card;
 }

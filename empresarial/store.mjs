@@ -263,23 +263,21 @@ export function createStore(filename) {
         const old=get('SELECT * FROM calendar_days_off WHERE company_id=? AND uid=? AND day=?',c,target,day);
         if((old?.version??0)!==body.version)fail(409,'O dia foi atualizado. Consulte novamente o calendário.');
         const previous=old?.status;
+        // The legacy storage status 'confirmada' means recorded, not approved.
+        // The driver decides the days off; RH may enter or correct the record on their behalf.
         let status;
-        if(admin){
-          if(action==='confirmar'&&previous!=='confirmada')status='confirmada';
-          else if(action==='recusar'&&previous==='pendente')status='recusada';
-          else if(action==='cancelar'&&['pendente','confirmada'].includes(previous))status='cancelada';
-          else fail(409,'Ação indisponível neste estado.');
-        }else{
-          if(action==='solicitar'&&(!old||['recusada','cancelada'].includes(previous)))status='pendente';
-          else if(action==='cancelar'&&previous==='pendente'&&old.requested_by===u)status='cancelada';
-          else fail(403,'A confirmação ou alteração de folga aprovada cabe ao RH.');
-        }
-        const timestamp=now(),newRequest=action==='solicitar'||(action==='confirmar'&&previous!=='pendente');
-        const row={company_id:c,uid:target,day,status,request_note:newRequest?(admin?'':note):(old?.request_note??''),decision_note:admin?note:'',requested_by:newRequest?u:old.requested_by,updated_by:u,created_at:newRequest?timestamp:old.created_at,updated_at:timestamp,version:body.version+1};
+        if(action==='registrar'&&previous!=='confirmada')status='confirmada';
+        else if(action==='solicitar'&&!admin&&(!old||['recusada','cancelada'].includes(previous)))status='pendente';
+        else if(action==='cancelar'&&['pendente','confirmada'].includes(previous)){
+          if(admin&&!note)fail(400,'Informe o motivo da correção administrativa.');
+          status='cancelada';
+        }else fail(409,'Ação indisponível neste estado. Não existe aprovação ou recusa de folga pelo RH.');
+        const timestamp=now(),newRequest=action==='solicitar'||(action==='registrar'&&previous!=='pendente');
+        const row={company_id:c,uid:target,day,status,request_note:newRequest?note:(old?.request_note??''),decision_note:newRequest?'':note,requested_by:newRequest?u:old.requested_by,updated_by:u,created_at:newRequest?timestamp:old.created_at,updated_at:timestamp,version:body.version+1};
         run(`INSERT INTO calendar_days_off VALUES (?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(company_id,uid,day)
           DO UPDATE SET status=excluded.status,request_note=excluded.request_note,decision_note=excluded.decision_note,requested_by=excluded.requested_by,updated_by=excluded.updated_by,created_at=excluded.created_at,updated_at=excluded.updated_at,version=excluded.version`,
           c,target,day,row.status,row.request_note,row.decision_note,row.requested_by,row.updated_by,row.created_at,row.updated_at,row.version);
-        audit(c,u,'folga_'+status,target,{day,previous:old??null,current:row,note});
+        audit(c,u,status==='confirmada'?'folga_registrada':'folga_'+status,target,{day,previous:old??null,current:row,note,origin:admin?'rh':'motorista'});
         return row;
       });
     },
