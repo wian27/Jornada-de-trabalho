@@ -1,5 +1,5 @@
 import { createIndexedQueue, capturePunch, flushQueue, validReceipt } from './punch-queue.js';
-import { makeStatementCsv } from './statement-export.js';
+import { makeStatementCsv,makeMonthlyCsv } from './statement-export.js';
 import { REMINDER_TYPES,WEEKDAYS,validateReminder,reminderKey,loadReminders,saveReminders,dueReminders,claimReminder } from './reminders.js';
 const $=id=>document.getElementById(id);
 const el=(tag,txt='',cls='')=>{const n=document.createElement(tag);if(txt)n.textContent=txt;if(cls)n.className=cls;return n;};
@@ -65,32 +65,77 @@ async function load(){
   const d=await api('/companies/'+encodeURIComponent(c));if(c!==selected)return;p.replaceChildren();punchView=null;render(d,c,p);
 }
 async function mutate(c,route,data,message){await api('/companies/'+encodeURIComponent(c)+'/'+route,data);if(c===selected)await refresh();status(message);}
+function contactFields(profile={}){
+  const phone=field('whatsapp','WhatsApp (DDD e número)',{type:'tel',max:32,value:profile.whatsapp??''});
+  phone.querySelector('input').placeholder='(67) 99999-0000 ou +55…';
+  return [phone,field('contact_email','E-mail de contato',{type:'email',max:254,value:profile.contact_email??''})];
+}
+function driverFields(profile={}){
+  return [field('name','Nome completo',{required:true,value:profile.name??''}),...contactFields(profile),field('registration','Matrícula',{max:50,value:profile.registration??''}),field('cargo','Cargo',{max:100,value:profile.cargo??'Motorista carreteiro'}),field('admission','Data de admissão',{type:'date',value:profile.admission??''}),field('unit','Unidade',{value:profile.unit??''}),field('vehicles','Veículos',{max:500,value:profile.vehicles??''})];
+}
+function monthlyReportSection(c){
+  const card=section('Relatório mensal da empresa','statement-card');
+  card.append(el('p','Consolida os pontos e o calendário dos colaboradores desta empresa, sem contatos pessoais ou rastreamento.','muted'));
+  const result=el('p','','subtle');
+  const f=form([field('month','Competência',{type:'month',value:localDate(new Date()).slice(0,7),required:true})],'Baixar relatório mensal (CSV)',async b=>{
+    result.textContent='Preparando relatório…';
+    try{
+      const report=await api('/companies/'+encodeURIComponent(c)+'/monthly-report?'+new URLSearchParams(b));
+      if(selected!==c||!card.isConnected)return;
+      const url=URL.createObjectURL(new Blob([makeMonthlyCsv(report,kinds)],{type:'text/csv;charset=utf-8'}));
+      const a=el('a');a.href=url;a.download='Relatorio-mensal-'+report.company.id+'-'+report.period.month+'.csv';document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),1000);
+      result.textContent='Relatório de '+report.workers.length+' colaborador(es) preparado. Confira o arquivo e o destinatário antes de enviar.';
+    }catch(e){result.textContent='Não foi possível preparar o relatório.';throw e;}
+  });
+  append(card,f,result,el('p','Exportação técnica de homologação. Não é enviada automaticamente e não substitui documento oficial ou folha de pagamento.','note'));
+  return card;
+}
 function render(d,c,p){
-  const {company,member}=d,profile=member.profile,admin=member.role==='rh';
+  const {company,member}=d,profile=member.profile,admin=member.role==='rh',wsOperator=admin&&member.rh_kind==='ws';
   correctionEditor=null;
   $('dashboardTitle').textContent=admin?'Painel de ponto':'Minha Empresa';
   $('brandName').textContent=admin?'Painel de ponto':'Jornada na Estrada';$('brandCaption').textContent=admin?'Ecossistema WS':'Registro de ponto';
   $('identity').hidden=admin;
 
   const header=section(company.name,'company');
-  append(header,badge(member.status),el('p',member.role==='rh'?'Administração de RH':profile.cargo||'Motorista','muted'),el('p','Código: '+company.id,'subtle'));
+  append(header,badge(member.status),el('p',admin?(wsOperator?'Operador WS · atendimento assistido':'Administração de RH'):profile.cargo||'Motorista','muted'),el('p','Código: '+company.id,'subtle'));
+  if(admin&&company.service_mode)header.append(el('p',company.service_mode==='assistido'?'Atendimento assistido WS':'Gestão própria da empresa','subtle'));
   p.append(header);
   if(member.status==='convidado'){
-    const card=section('Confirme seu vínculo');append(card,el('p','Você recebeu um convite desta empresa. Revise seus dados antes de confirmar.'),item('Colaborador',profile.name),item('Matrícula',profile.registration),button('Aceitar vínculo',ev=>{if(confirm('Confirmar seu vínculo com '+company.name+'?'))void busy(ev.currentTarget,()=>mutate(c,'accept',{},'Vínculo confirmado.'));},'primary'));p.append(card);return;
+    const card=section('Confirme seu vínculo');append(card,el('p','Você recebeu um convite desta empresa. Revise seus dados antes de confirmar.'),item('Colaborador',profile.name),item('Matrícula',profile.registration),item('WhatsApp',profile.whatsapp),item('E-mail de contato',profile.contact_email),button('Aceitar vínculo',ev=>{if(confirm('Confirmar seu vínculo com '+company.name+'?'))void busy(ev.currentTarget,()=>mutate(c,'accept',{},'Vínculo confirmado.'));},'primary'));p.append(card);return;
   }
-  if(admin&&member.status==='ativo')p.append(calendarSection(d,c),alertSection(c),statementSection(d,c));
+  if(admin&&member.status==='ativo')p.append(calendarSection(d,c),alertSection(c),monthlyReportSection(c),statementSection(d,c));
   if(member.status==='ativo'||(member.status==='encerrado'&&member.role==='motorista'))p.append(punchSection(d,c));
   if(!admin&&(member.status==='ativo'||member.status==='encerrado'))p.append(calendarSection(d,c));
   if(!admin&&member.status==='ativo')p.append(reminderSection(c));
   if(!admin&&(member.status==='ativo'||member.status==='encerrado'))p.append(statementSection(d,c));
-  const functional=section('Meus dados funcionais');functional.append(append(el('div','','grid'),item('Colaborador',profile.name),item('Matrícula',profile.registration),item('Cargo',profile.cargo),item('Admissão',profile.admission),item('Unidade',profile.unit)));p.append(functional);
+  const functional=section('Meus dados funcionais');functional.append(append(el('div','','grid'),item('Colaborador',profile.name),item('Matrícula',profile.registration),item('Cargo',profile.cargo),item('Admissão',profile.admission),item('Unidade',profile.unit),...(!admin?[item('WhatsApp',profile.whatsapp),item('E-mail de contato',profile.contact_email),item('Veículos',profile.vehicles)]:[])));p.append(functional);
+  if(!admin&&member.status==='ativo'){const contacts=section('Atualizar meus contatos');contacts.append(form(contactFields(profile),'Salvar contatos',b=>mutate(c,'my-contact',b,'Contatos atualizados.')));p.append(contacts);}
   if(member.status==='encerrado'){p.append(append(section('Histórico de vínculo'),el('p','Encerrado em '+fmt(member.ended_at)+'. Novas solicitações estão indisponíveis.')));p.append(corrections(d,c,false));return;}
   const cp=company.profile;
   const info=section('Informações da empresa');append(info,append(el('div','','grid'),item('Unidade',cp.unit),item('Regras de jornada',cp.rules),item('Contatos do RH',cp.contacts),item('Comunicados',cp.notices),item('Documentos e orientações',cp.documents)));p.append(info);
   if(member.role==='rh'){
-    const edit=section('Gerenciar informações');edit.append(form(['unit','rules','contacts','notices','documents'].map((k,i)=>field(k,['Unidade','Regras de jornada','Contatos','Comunicados','Documentos e orientações'][i],{type:k==='unit'?'text':'textarea',max:k==='unit'?120:k==='contacts'?2000:4000,value:cp[k]??''})),'Salvar informações',b=>mutate(c,'profile',b,'Informações atualizadas.')));p.append(edit);
-    const invite=section('Convidar motorista');invite.append(el('p','O motorista encontra seu identificador nesta área. O convite será vinculado à conta informada.','muted'),form([field('uid','Identificador da conta',{max:128,required:true}),field('name','Nome do colaborador',{required:true}),field('registration','Matrícula',{max:50}),field('cargo','Cargo',{value:'Motorista carreteiro',max:100}),field('admission','Data de admissão',{type:'date'}),field('unit','Unidade')],'Enviar convite',b=>mutate(c,'invite',b,'Convite criado. O motorista deverá aceitá-lo.')));p.append(invite);
-    const roster=section('Colaboradores');for(const m of d.members){const row=append(el('div','','item'),append(el('div','','row'),el('strong',m.profile.name||m.uid),badge(m.status)),el('p',m.profile.cargo+' · '+(m.profile.registration||'Sem matrícula'),'subtle'));if(m.role==='motorista'&&m.status!=='encerrado')row.append(button('Encerrar vínculo',ev=>{if(confirm('Encerrar o vínculo de '+m.profile.name+'?'))void busy(ev.currentTarget,()=>mutate(c,'end',{uid:m.uid},'Vínculo encerrado.'));},'danger'));roster.append(row);}p.append(roster);
+    if(!wsOperator){const edit=section('Gerenciar informações');edit.append(form(['unit','rules','contacts','notices','documents'].map((k,i)=>field(k,['Unidade','Regras de jornada','Contatos','Comunicados','Documentos e orientações'][i],{type:k==='unit'?'text':'textarea',max:k==='unit'?120:k==='contacts'?2000:4000,value:cp[k]??''})),'Salvar informações',b=>mutate(c,'profile',b,'Informações atualizadas.')));p.append(edit);}
+    const invite=section('Convidar motorista');invite.append(el('p','O motorista encontra seu identificador nesta área. O convite será vinculado à conta informada.','muted'),form([field('uid','Identificador da conta',{max:128,required:true}),...driverFields({cargo:'Motorista carreteiro'})],'Enviar convite',b=>mutate(c,'invite',b,'Convite criado. O motorista deverá aceitá-lo.')));p.append(invite);
+    const roster=section('Colaboradores');
+    for(const m of d.members){
+      const row=append(el('div','','item'),append(el('div','','row'),el('strong',m.profile.name||m.uid),badge(m.status)),el('p',m.profile.cargo+' · '+(m.profile.registration||'Sem matrícula'),'subtle'));
+      if(m.role==='rh')row.append(el('p',m.rh_kind==='ws'?'Operador WS autorizado':'RH da empresa','subtle'));
+      if(m.role==='motorista'){
+        row.append(el('p','WhatsApp: '+(m.profile.whatsapp||'Não informado'),'subtle'),el('p','E-mail: '+(m.profile.contact_email||'Não informado'),'subtle'));
+        if(m.status!=='encerrado'){
+          const actions=el('div','','actions');
+          if(/^\+[1-9]\d{7,14}$/.test(m.profile.whatsapp??'')){
+            const a=el('a','Abrir WhatsApp','contact-link');a.href='https://wa.me/'+m.profile.whatsapp.slice(1);a.target='_blank';a.rel='noopener noreferrer';actions.append(a);
+          }
+          const editor=el('details','','statement-group');editor.append(el('summary','Editar cadastro'),form(driverFields(m.profile),'Salvar dados',b=>mutate(c,'driver-profile',{uid:m.uid,...b},'Cadastro atualizado.')));
+          if(!wsOperator)actions.append(button('Encerrar vínculo',ev=>{if(confirm('Encerrar o vínculo de '+m.profile.name+'?'))void busy(ev.currentTarget,()=>mutate(c,'end',{uid:m.uid},'Vínculo encerrado.'));},'danger'));
+          row.append(actions,editor);
+        }
+      }
+      roster.append(row);
+    }
+    p.append(roster);
     p.append(corrections(d,c,true));
     const logs=section('Histórico de ações');if(!d.audit.length)logs.append(el('p','Nenhuma ação registrada.','muted'));for(const a of d.audit)logs.append(append(el('div','','item'),el('strong',a.action.replaceAll('_',' ')),el('p',fmt(a.at)+' · '+a.actor_uid,'subtle')));p.append(logs);
   }else{

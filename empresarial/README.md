@@ -1,4 +1,4 @@
-# Jornada na Estrada Empresarial — fases 1 a 6: Minha Empresa, marcações, notificações e calendário
+# Jornada na Estrada Empresarial — fases 1 a 7: Minha Empresa, marcações, notificações, calendário e atendimento assistido
 
 Módulo independente de validação. A empresa utiliza um painel de ponto, não o monitoramento pessoal do motorista. O Jornada na Estrada pessoal permanece exclusivo do motorista, inclusive quando não existe vínculo empresarial. Não altera os cronômetros, APK, site pessoal, regras do Firestore ou banco de dados existente. A autenticação reaproveita as contas Firebase, mas os dados empresariais ficam num banco SQLite separado para o piloto.
 
@@ -86,11 +86,28 @@ Os testes da fase 2 simulam falta de confirmação após commit, reenvio idempot
 
 A folga não é pedido de autorização: registro direto pelo motorista já entra na contagem dos dois calendários. O pedido opcional ao RH é exclusivamente uma tarefa administrativa de lançamento, em amarelo até ser registrado pelo RH ou pelo próprio motorista. Status internos legados são preservados no banco (`confirmada` significa registrado; registros antigos recusados não são alterados); ações de aprovação e recusa foram removidas da API e da interface. O RH não decide a folga: correções administrativas requerem motivo e ficam auditadas. A proteção de marcações e a indicação de divergência permanecem.
 
+## Fase 7 — cadastro funcional e atendimento assistido WS
+
+- Cadastro do motorista inclui nome completo, matrícula, cargo, admissão, unidade, veículos, WhatsApp com DDD/código internacional e e-mail de contato. Contatos são opcionais para não invalidar cadastros anteriores. Telefone é normalizado para formato internacional (sem "+" assume número nacional brasileiro com DDD), mas a titularidade do número/conta WhatsApp ainda não é verificada. Motorista vê e atualiza seus próprios contatos; RH autorizado consulta e edita dados funcionais do vínculo ativo ou convidado. Cadastro de motorista nunca concede função administrativa. Auditoria de atualização registra os campos alterados, sem replicar os valores de contato.
+- Botão Abrir WhatsApp utiliza o número apenas ao clicar, abre conversa externa sem texto pré-preenchido e não envia mensagem automaticamente. E-mails aqui são de contato, não de autenticação. Não são coletados CPF, documentos digitalizados, dados bancários ou outros dados que ainda não foram definidos como necessários. Não usar contatos para marketing ou compartilhamento com outras empresas.
+- Modalidades por empresa: **gestão própria**, com RH interno; **atendimento assistido WS**, que permite autorizar contas individuais da equipe WS para operacionalizar os pontos, solicitar/acompanhar ajustes, folgas, contatos/cadastro dos motoristas e relatórios. Um operador pode atender mais de um cliente, sempre com um vínculo explícito por empresa. Pode convidar motorista e atualizar seu cadastro no escopo contratado; não pode conceder acessos administrativos, alterar a modalidade, mudar as regras da empresa ou encerrar vínculo de motorista (ações de governança permanecem com RH interno/operador autorizado). Se atendimento assistido tiver apenas operador WS, a empresa poderá autorizar posteriormente um RH interno para as funções de governança. Nenhuma integração com rastreador, ERP ou dados pessoais é necessária.
+- Provisionamento, concessão, revogação e troca de modalidade existem somente na CLI de operador confiável do servidor. Devem ser usados após confirmar a identidade da conta e a autorização da empresa (referência registrada em auditoria). Não há endpoint público ou painel Master para conceder esses acessos nesta fase. Revogar um vínculo corta imediatamente o acesso às operações RH daquele cliente, preserva o histórico e não afeta outros clientes. Encerrar a modalidade assistida revoga todos os operadores WS ativos naquela empresa em uma transação. Vincular conta de motorista como RH da mesma empresa ou trocar sua função pelo cadastro é proibido. O operador local da CLI é confiado e não substitui um futuro Master autenticado.
+- Exemplos de comandos de homologação (placeholders fictícios; executar apenas no banco correto):
+  ```sh
+  npm run provision -- EMP-TESTE "Empresa de teste" UID_WS assistido ws UID_OPERADOR "Referencia do contrato"
+  npm run rh-access -- mode EMP-TESTE assistido UID_OPERADOR "Referencia da autorizacao"
+  npm run rh-access -- assign EMP-TESTE UID_WS_2 ws UID_OPERADOR "Referencia da autorizacao" "Operador WS"
+  npm run rh-access -- revoke EMP-TESTE UID_WS_2 UID_OPERADOR "Fim da autorizacao"
+  npm run rh-access -- mode EMP-TESTE proprio UID_OPERADOR "Fim do atendimento assistido"
+  ```
+- Relatório mensal consolidado da empresa: download CSV para conferência e envio manual pelo operador, com resumo de dias com ponto, folgas, divergências, pedidos e pontos efetivos por dia (incluindo ajuste aprovado e fuso). O espelho individual continua incluindo originais e ajustes. O relatório não leva WhatsApp, e-mail de contato, localização ou dados de rastreamento; protege células de texto de fórmulas e registra a consulta na trilha. Não calcula folha, horas oficiais ou direitos. Inclui vínculos atuais e históricos com dados disponíveis; dias vazios não são classificados automaticamente como falta/folga. Limite do piloto: 500 colaboradores e 30 mil marcações efetivas por competência, sem exportar relatório parcial silenciosamente.
+- O envio de relatório por WhatsApp/e-mail, cadastro de destinatários autorizados, contrato de prestação e responsabilidades, política de retenção/privacidade, painel Master e comprovantes oficiais assinados ainda precisam ser preparados/validados antes do serviço real. Exportar não significa ter enviado. Testes exercitam isolamento, contatos, edição, autorização, revogação por cliente, migração e ausência de contatos no relatório. Interface e entrega precisam de homologação no navegador/Android.
+
 ## Próximas etapas antes de uso real
 
 - Validação de login contra um ambiente Firebase de teste, teste visual e avaliação mobile.
 - Hospedagem de homologação HTTPS, configuração de segurança, rate limiting, backup/recuperação, retenção/LGPD, tratamento de incidentes e integração de exclusão/encerramento de conta.
-- Administração de empresas e RH por master auditado; atualização funcional, recontratação e gestão de veículos com cadastro próprio.
+- Painel Master autenticado para administrar empresas e permissões RH (CLI auditada disponível); recontratação e gestão de veículos com cadastro próprio.
 - Documentos PDF e comprovantes oficiais assinados, anexos, escala oficial, paginação da central e entrega nativa de lembretes; classificação e requisitos técnicos/trabalhistas a validar.
 - Fluxo explícito de resolução de pontos rejeitados, nova revisão de ajuste já aprovado, e validação trabalhista e de segurança antes de operar como ponto oficial. Cronômetros e alertas preventivos de direção evoluem apenas no aplicativo pessoal do motorista.
 - Integração opcional com RH do WS Gestão ERP, somente para vínculos e registros de ponto autorizados. Nenhuma integração de telemetria com o painel empresarial.

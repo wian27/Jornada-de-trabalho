@@ -1,0 +1,105 @@
+import {test} from 'node:test';
+import assert from 'node:assert/strict';
+import {randomUUID} from 'node:crypto';
+import {mkdtempSync,rmSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {DatabaseSync} from 'node:sqlite';
+import {createStore} from '../store.mjs';
+import {createApp} from '../server.mjs';
+import {makeMonthlyCsv} from '../public/statement-export.js';
+
+test('cadastro de motorista, WhatsApp, edição pelo RH e contato próprio sem vazar para outra empresa',async t=>{
+  const store=createStore(':memory:');
+  store.provision('EMP-A','Empresa A','rh-a');store.provision('EMP-B','Empresa B','rh-b');
+  const app=createApp({store,verify:async token=>({uid:token,email:token+'@example.invalid'}),config:{firebaseApiKey:'demo'}});
+  await new Promise(r=>app.listen(0,'127.0.0.1',r));
+  t.after(async()=>{await new Promise(r=>app.close(r));store.close();});
+  const root='http://127.0.0.1:'+app.address().port+'/api/companies/';
+  async function req(c,u,action='',body,status=200){
+    const res=await fetch(root+c+'/'+action,{method:body===undefined?'GET':'POST',headers:{Authorization:'Bearer '+u,...(body===undefined?{}:{'Content-Type':'application/json'})},body:body===undefined?undefined:JSON.stringify(body)});
+    const d=await res.json();assert.equal(res.status,status,JSON.stringify(d));return d;
+  }
+  const driver={uid:'driver-a',name:'Motorista A',registration:'123',cargo:'Carreteiro',admission:'2026-01-02',unit:'Matriz',vehicles:'Veículo 01',whatsapp:'(67) 90000-0000',contact_email:'test@example.invalid'};
+  await req('EMP-A','rh-a','invite',{...driver,whatsapp:'invalid'},400);
+  await req('EMP-A','rh-a','invite',{...driver,contact_email:'invalid'},400);
+  await req('EMP-A','rh-a','invite',{...driver,admission:'2026-02-30'},400);
+  await req('EMP-B','rh-b','invite',{...driver,uid:'driver-b',whatsapp:''});
+  await req('EMP-A','rh-a','invite',driver);
+  const invite=await req('EMP-A','driver-a');assert.equal(invite.member.profile.whatsapp,'+5567900000000');
+  await req('EMP-A','driver-a','accept',{});
+  await req('EMP-A','driver-a','driver-profile',{uid:'driver-a',name:'Não autorizado'},403);
+  await req('EMP-A','rh-b','driver-profile',{uid:'driver-a',name:'Não autorizado'},403);
+  await req('EMP-B','rh-b','driver-profile',{uid:'driver-a',name:'Não autorizado'},403);
+  await req('EMP-A','rh-a','driver-profile',{uid:'driver-a',role:'rh'},400);
+  await req('EMP-A','rh-a','driver-profile',{uid:'driver-a',whatsapp:'+1 202 555 0100',registration:'456'});
+  const a=await req('EMP-A','rh-a');const p=a.members.find(m=>m.uid==='driver-a').profile;
+  assert.equal(p.whatsapp,'+12025550100');assert.equal(p.registration,'456');assert.equal(p.contact_email,driver.contact_email);
+  assert.ok(!JSON.stringify(a.audit).includes(p.whatsapp));
+  await req('EMP-A','driver-a','my-contact',{whatsapp:'(67) 98888-0000',contact_email:'changed@example.invalid'});
+  await req('EMP-A','driver-a','my-contact',{role:'rh'},400);
+  const own=await req('EMP-A','driver-a');assert.equal(own.member.profile.whatsapp,'+5567988880000');assert.equal(own.members,undefined);
+  assert.ok(!JSON.stringify(await req('EMP-B','rh-b')).includes('changed@example.invalid'));
+  await req('EMP-A','rh-a','end',{uid:'driver-a'});
+  await req('EMP-A','driver-a','my-contact',{whatsapp:''},403);
+  await req('EMP-A','rh-a','driver-profile',{uid:'driver-a',whatsapp:''},409);
+});
+test('operador WS autorizado por empresa, restrições, revogação e relatório mensal sem contato pessoal',async t=>{
+  const store=createStore(':memory:');
+  store.provision('FROTA-A','Transportadora A','rh-a');
+  store.provision('FROTA-B','Transportadora B','rh-b');
+  assert.throws(()=>store.assignRh('FROTA-A','ws-1',{kind:'ws',actor:'master',reference:'Contrato A'}),{status:409});
+  store.setServiceMode('FROTA-A','assistido',{actor:'master',reference:'Contrato A'});
+  store.assignRh('FROTA-A','ws-1',{kind:'ws',actor:'master',reference:'Contrato A',name:'Operador'});
+  store.provision('FROTA-C','Transportadora C','ws-1',{mode:'assistido',kind:'ws',actor:'master',reference:'Contrato C'});
+  assert.equal(store.listMemberships('ws-1').filter(x=>x.status==='ativo').length,2);
+  assert.equal(store.detail('FROTA-A','ws-1').member.rh_kind,'ws');
+  assert.throws(()=>store.detail('FROTA-B','ws-1'),{status:403});
+  store.invite('FROTA-A','ws-1',{uid:'driver-a',name:'=Motorista',registration:'42',whatsapp:'+5567900000000',contact_email:'private@example.invalid'});
+  store.accept('FROTA-A','driver-a');
+  assert.throws(()=>store.assignRh('FROTA-A','driver-a',{kind:'ws',actor:'master',reference:'Contrato A'}),{status:409});
+  store.updateDriver('FROTA-A','ws-1',{uid:'driver-a',whatsapp:'+5567988880000'});
+  assert.throws(()=>store.end('FROTA-A','ws-1','driver-a'),{status:403});
+  assert.throws(()=>store.updateCompany('FROTA-A','ws-1',{notices:'Alterar regras'}),{status:403});
+  const mark={event_id:randomUUID(),event_type:'inicio_jornada',captured_at:'2026-12-02T03:50:00.000Z',offset_minutes:-240};
+  store.recordPunch('FROTA-A','driver-a',mark);
+  store.updateDayOff('FROTA-A','driver-a',{day:'2026-12-03',action:'registrar',version:0});
+  const report=store.monthlyReport('FROTA-A','ws-1','2026-12');
+  assert.equal(report.workers.length,1);assert.equal(report.workers[0].totals.worked,1);
+  assert.equal(report.workers[0].totals.off,1);assert.equal(report.workers[0].days[0].status,'trabalhado');
+  assert.ok(!JSON.stringify(report).includes('private@example.invalid'));assert.ok(!JSON.stringify(report).includes('+5567988880000'));
+  const csv=makeMonthlyCsv(report,{inicio_jornada:'Início de jornada'});
+  assert.match(csv,/"'=Motorista"/);assert.match(csv,/23:50:00 UTC-04:00/);assert.match(csv,/Folga registrada/);assert.ok(!csv.includes('private@example.invalid'));
+  assert.throws(()=>store.monthlyReport('FROTA-B','ws-1','2026-12'),{status:403});
+  assert.throws(()=>store.monthlyReport('FROTA-A','driver-a','2026-12'),{status:403});
+  const app=createApp({store,verify:async token=>({uid:token}),config:{firebaseApiKey:'demo'}});
+  await new Promise(r=>app.listen(0,'127.0.0.1',r));
+  t.after(async()=>{await new Promise(r=>app.close(r));store.close();});
+  const root='http://127.0.0.1:'+app.address().port+'/api/companies/FROTA-A/';
+  assert.equal((await fetch(root+'monthly-report?month=2026-12',{headers:{Authorization:'Bearer ws-1'}})).status,200);
+  assert.equal((await fetch(root+'assign-rh',{method:'POST',headers:{Authorization:'Bearer ws-1','Content-Type':'application/json'},body:JSON.stringify({uid:'invasor',kind:'ws'})})).status,404);
+  // Revoking one company does not affect the other, and leaves the audit trail.
+  store.revokeRh('FROTA-A','ws-1',{actor:'master',reference:'Encerramento do atendimento'});
+  assert.equal((await fetch(root+'monthly-report?month=2026-12',{headers:{Authorization:'Bearer ws-1'}})).status,403);
+  assert.equal(store.detail('FROTA-C','ws-1').member.status,'ativo');
+  assert.equal(store.detail('FROTA-A','ws-1').members,undefined);
+  store.assignRh('FROTA-A','ws-1',{kind:'ws',actor:'master',reference:'Reativação autorizada'});
+  store.setServiceMode('FROTA-A','proprio',{actor:'master',reference:'Fim do contrato'});
+  assert.throws(()=>store.monthlyReport('FROTA-A','ws-1','2026-12'),{status:403});
+  assert.equal(store.detail('FROTA-A','rh-a').company.service_mode,'proprio');
+  assert.ok(store.detail('FROTA-A','rh-a').audit.some(a=>a.action==='acesso_rh_revogado'));
+});
+test('migração aditiva preserva empresas e RH antigo, contatos ausentes permanecem opcionais',()=>{
+  const dir=mkdtempSync(join(tmpdir(),'jornada-rh-')),file=join(dir,'test.sqlite');
+  let store=createStore(file);
+  try{
+    store.provision('EMP-OLD','Empresa antiga','rh-old');store.invite('EMP-OLD','rh-old',{uid:'old-driver',name:'Motorista'});
+    store.close();
+    const db=new DatabaseSync(file);db.exec('ALTER TABLE companies DROP COLUMN service_mode;ALTER TABLE members DROP COLUMN rh_kind;');
+    db.prepare('UPDATE members SET profile=? WHERE uid=?').run(JSON.stringify({name:'Motorista',registration:''}),'old-driver');db.close();
+    store=createStore(file);const data=store.detail('EMP-OLD','rh-old');
+    assert.equal(data.company.service_mode,'proprio');assert.equal(data.member.rh_kind,'empresa');assert.equal(data.members.find(m=>m.uid==='old-driver').profile.whatsapp,undefined);
+    store.updateDriver('EMP-OLD','rh-old',{uid:'old-driver',whatsapp:'(67) 90000-0000'});
+    assert.equal(store.detail('EMP-OLD','old-driver').member.profile.whatsapp,'+5567900000000');
+  }finally{try{store.close();}catch{}rmSync(dir,{recursive:true,force:true});}
+});

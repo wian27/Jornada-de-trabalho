@@ -15,3 +15,24 @@ export function makeStatementCsv(report,kinds={}){
   for(const e of report.effective)row('APURADO',e.local_day,kinds[e.event_type]??e.event_type,e.at,e.offset_minutes,e.id,e.original_event_id,e.receipt_id,e.source==='ajuste'?'Ajuste aprovado':'Original vigente','','','','');
   return '\uFEFF'+[header,...rows].map(r=>r.map(cell).join(';')).join('\r\n')+'\r\n';
 }
+
+// Company-scoped operational report: no phone, email, GPS or payroll data.
+export function makeMonthlyCsv(report,kinds={}){
+  const header=['Empresa','Mês','Camada','Colaborador','Matrícula','Vínculo','Data local','Situação do dia','Marcações efetivas (horário local com fuso)','Dias com ponto','Folgas registradas','Divergências','Pedidos de lançamento','Alertas em aberto'];
+  const status={trabalhado:'Com ponto',folga:'Folga registrada',pendente:'Pedido de lançamento',conflito:'Divergência',sem_registro:'Sem registro'};
+  const rows=[header];
+  for(const group of report.workers){
+    const prefix=[report.company.name,report.period.month],person=[group.worker.name,group.worker.registration,group.worker.status];
+    const t=group.totals;
+    rows.push([...prefix,'RESUMO',...person,'','','',t.worked,t.off,t.conflict,t.pending,'']);
+    for(const day of group.days){
+      const points=day.points.map(p=>{
+        const dt=new Date(Date.parse(p.at)+p.offset_minutes*60000).toISOString().slice(11,19);
+        const abs=Math.abs(p.offset_minutes),offset=(p.offset_minutes<0?'-':'+')+String(Math.floor(abs/60)).padStart(2,'0')+':'+String(abs%60).padStart(2,'0');
+        return (kinds[p.event_type]??p.event_type)+' '+dt+' UTC'+offset+(p.source==='ajuste'?' (ajuste aprovado)':'')+(p.clock_status==='revisar'?' (horário a conferir)':'');
+      }).join(' | ');
+      rows.push([...prefix,'DIA',...person,day.day,status[day.status],points,'','','','',day.alert_count]);
+    }
+  }
+  return '\uFEFF'+rows.map(row=>row.map(cell).join(';')).join('\r\n')+'\r\n';
+}

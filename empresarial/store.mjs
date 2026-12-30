@@ -25,6 +25,36 @@ export function uid(value) {
 }
 const now = () => new Date().toISOString();
 const info = row => ({ ...row, profile: JSON.parse(row.profile) });
+const SERVICE_MODES=new Set(['proprio','assistido']);
+const RH_KINDS=new Set(['empresa','ws']);
+function serviceMode(value){if(!SERVICE_MODES.has(value))fail(400,'Modalidade de atendimento inválida.');return value;}
+function rhKind(value){if(!RH_KINDS.has(value))fail(400,'Tipo de acesso RH inválido.');return value;}
+function whatsapp(value){
+  const v=text(value??'','WhatsApp',32);
+  if(!v)return '';
+  if(!/^\+?[\d().\s-]+$/.test(v))fail(400,'Informe um número de WhatsApp válido.');
+  let digits=v.replace(/\D/g,'');
+  if(!v.startsWith('+')){
+    if(!/^([1-9]\d)\d{8,9}$/.test(digits))fail(400,'Informe DDD e telefone ou o número internacional com +.');
+    digits='55'+digits;
+  }
+  if(!/^[1-9]\d{7,14}$/.test(digits))fail(400,'WhatsApp inválido.');
+  if(digits.startsWith('55')&&!/^55[1-9]\d\d{8,9}$/.test(digits))fail(400,'Informe DDD e telefone brasileiro.');
+  return '+'+digits;
+}
+function contactEmail(value){
+  const v=text(value??'','E-mail de contato',254);
+  if(v&&!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(v))fail(400,'E-mail de contato inválido.');
+  return v;
+}
+function driverProfile(body){
+  const profile={name:text(body.name,'Nome',120,true),registration:text(body.registration??'','Matrícula',50),
+    cargo:text(body.cargo??'Motorista','Cargo',100),admission:text(body.admission??'','Admissão',10),
+    unit:text(body.unit??'','Unidade',120),vehicles:text(body.vehicles??'','Veículos',500),
+    whatsapp:whatsapp(body.whatsapp),contact_email:contactEmail(body.contact_email)};
+  if(profile.admission&&!validDay(profile.admission))fail(400,'Data de admissão inválida.');
+  return profile;
+}
 const correctionTypes = ['inicio_jornada','inicio_refeicao','fim_refeicao','inicio_repouso','fim_repouso','fim_jornada','outro'];
 
 const punchTypes = new Set(correctionTypes);
@@ -74,13 +104,15 @@ export function createStore(filename) {
     PRAGMA synchronous=FULL;
     PRAGMA busy_timeout=5000;
     CREATE TABLE IF NOT EXISTS companies (
-      id TEXT PRIMARY KEY, name TEXT NOT NULL, profile TEXT NOT NULL, created_at TEXT NOT NULL
+      id TEXT PRIMARY KEY, name TEXT NOT NULL, profile TEXT NOT NULL, created_at TEXT NOT NULL,
+      service_mode TEXT NOT NULL DEFAULT 'proprio' CHECK(service_mode IN ('proprio','assistido'))
     );
     CREATE TABLE IF NOT EXISTS members (
       company_id TEXT NOT NULL REFERENCES companies(id), uid TEXT NOT NULL,
       role TEXT NOT NULL CHECK(role IN ('rh','motorista')),
       status TEXT NOT NULL CHECK(status IN ('convidado','ativo','encerrado')),
       profile TEXT NOT NULL, created_at TEXT NOT NULL, accepted_at TEXT, ended_at TEXT,
+      rh_kind TEXT CHECK(rh_kind IN ('empresa','ws')),
       PRIMARY KEY(company_id,uid)
     );
     CREATE TABLE IF NOT EXISTS corrections (
@@ -151,6 +183,12 @@ export function createStore(filename) {
     CREATE INDEX IF NOT EXISTS members_uid ON members(uid);
     CREATE INDEX IF NOT EXISTS corrections_company ON corrections(company_id,created_at);
   `);
+  // Additive migrations retain existing accounts, company data and audit history.
+  if(!db.prepare('PRAGMA table_info(companies)').all().some(c=>c.name==='service_mode'))
+    db.exec("ALTER TABLE companies ADD COLUMN service_mode TEXT NOT NULL DEFAULT 'proprio' CHECK(service_mode IN ('proprio','assistido'))");
+  if(!db.prepare('PRAGMA table_info(members)').all().some(c=>c.name==='rh_kind'))
+    db.exec("ALTER TABLE members ADD COLUMN rh_kind TEXT CHECK(rh_kind IN ('empresa','ws'))");
+  db.exec("UPDATE members SET rh_kind='empresa' WHERE role='rh' AND rh_kind IS NULL");
   // Additive migration: older review records retain their original contents and are not silently applied.
   const columns=db.prepare('PRAGMA table_info(corrections)').all().map(c=>c.name);
   if(!columns.includes('original_event_id'))db.exec('ALTER TABLE corrections ADD COLUMN original_event_id TEXT');
@@ -164,17 +202,63 @@ export function createStore(filename) {
   function member(c,u,active=false,role=null) {
     const m=get('SELECT * FROM members WHERE company_id=? AND uid=?',c,u);
     if (!m || (active && m.status !== 'ativo') || (role && m.role !== role)) fail(403,'Acesso não autorizado para esta empresa.');
+    if(m.role==='rh'&&m.rh_kind==='ws'&&m.status==='ativo'&&get('SELECT service_mode FROM companies WHERE id=?',c)?.service_mode!=='assistido')fail(403,'Atendimento WS indisponível.');
     return info(m);
   }
   function company(c) { const r=get('SELECT * FROM companies WHERE id=?',c); if(!r) fail(404,'Empresa indisponível.'); return info(r); }
-  function provision(c,name,admin) {
-    c=code(c); name=text(name,'Nome da empresa',120,true); admin=uid(admin);
+  function internalRh(c,u){
+    const m=member(c,u,true,'rh');
+    if(m.rh_kind!=='empresa')fail(403,'Esta operação exige o RH da empresa. Contate o responsável autorizado.');
+    return m;
+  }
+  // Operations below are deliberately only exposed by a trusted operator CLI,
+  // never by an authenticated application's API routes.
+  function provision(c,name,admin,{mode='proprio',kind=mode==='assistido'?'ws':'empresa',actor=admin,reference='Provisionamento inicial'}={}) {
+    c=code(c);name=text(name,'Nome da empresa',120,true);admin=uid(admin);actor=uid(actor);
+    mode=serviceMode(mode);kind=rhKind(kind);reference=text(reference,'Referência da autorização',250,true);
+    if(kind==='ws'&&mode!=='assistido')fail(409,'Atendimento WS requer modalidade assistida.');
     return tx(() => {
-      if(get('SELECT id FROM companies WHERE id=?',c)) fail(409,'Empresa já cadastrada.');
-      run('INSERT INTO companies VALUES (?,?,?,?)',c,name,JSON.stringify({unit:'',rules:'',contacts:'',notices:'',documents:''}),now());
-      run('INSERT INTO members VALUES (?,?,?,?,?,?,?,?)',c,admin,'rh','ativo',JSON.stringify({name:'Responsável de RH',registration:'',cargo:'RH',admission:'',unit:'',vehicles:''}),now(),now(),null);
-      audit(c,admin,'empresa_provisionada',admin);
+      if(get('SELECT id FROM companies WHERE id=?',c))fail(409,'Empresa já cadastrada.');
+      const stamp=now();
+      run('INSERT INTO companies (id,name,profile,created_at,service_mode) VALUES (?,?,?,?,?)',c,name,JSON.stringify({unit:'',rules:'',contacts:'',notices:'',documents:''}),stamp,mode);
+      run('INSERT INTO members (company_id,uid,role,status,profile,created_at,accepted_at,ended_at,rh_kind) VALUES (?,?,?,?,?,?,?,?,?)',c,admin,'rh','ativo',JSON.stringify({name:kind==='ws'?'Operador WS':'Responsável de RH',registration:'',cargo:'RH',admission:'',unit:'',vehicles:''}),stamp,stamp,null,kind);
+      audit(c,actor,'empresa_provisionada',admin,{mode,kind,reference});
       return company(c);
+    });
+  }
+  function assignRh(c,target,{kind,actor,reference,name}){
+    c=code(c);target=uid(target);actor=uid(actor);kind=rhKind(kind);
+    reference=text(reference,'Referência da autorização',250,true);name=text(name??(kind==='ws'?'Operador WS':'Responsável de RH'),'Nome',120,true);
+    return tx(()=>{
+      const co=company(c);
+      if(kind==='ws'&&co.service_mode!=='assistido')fail(409,'Empresa não está no atendimento assistido.');
+      const previous=get('SELECT * FROM members WHERE company_id=? AND uid=?',c,target);
+      if(previous&&(previous.role!=='rh'||previous.status==='ativo'||previous.rh_kind!==kind))fail(409,'Conta já vinculada; não é possível trocar sua função ou origem.');
+      const stamp=now(),profile=JSON.stringify({name,registration:'',cargo:'RH',admission:'',unit:'',vehicles:''});
+      if(previous)run("UPDATE members SET status='ativo',profile=?,accepted_at=?,ended_at=NULL WHERE company_id=? AND uid=?",profile,stamp,c,target);
+      else run('INSERT INTO members (company_id,uid,role,status,profile,created_at,accepted_at,ended_at,rh_kind) VALUES (?,?,?,?,?,?,?,?,?)',c,target,'rh','ativo',profile,stamp,stamp,null,kind);
+      audit(c,actor,'acesso_rh_concedido',target,{kind,reference,reactivated:!!previous});
+      return {ok:true};
+    });
+  }
+  function revokeRh(c,target,{actor,reference}){
+    c=code(c);target=uid(target);actor=uid(actor);reference=text(reference,'Referência da revogação',250,true);
+    return tx(()=>{
+      const m=member(c,target,true,'rh');
+      run("UPDATE members SET status='encerrado',ended_at=? WHERE company_id=? AND uid=?",now(),c,target);
+      audit(c,actor,'acesso_rh_revogado',target,{kind:m.rh_kind,reference});return {ok:true};
+    });
+  }
+  function setServiceMode(c,mode,{actor,reference}){
+    c=code(c);mode=serviceMode(mode);actor=uid(actor);reference=text(reference,'Referência da autorização',250,true);
+    return tx(()=>{
+      const co=company(c);run('UPDATE companies SET service_mode=? WHERE id=?',mode,c);
+      // Ending service revokes all WS operator access in the same transaction.
+      if(mode==='proprio')for(const r of all("SELECT uid FROM members WHERE company_id=? AND role='rh' AND rh_kind='ws' AND status='ativo'",c)){
+        run("UPDATE members SET status='encerrado',ended_at=? WHERE company_id=? AND uid=?",now(),c,r.uid);
+        audit(c,actor,'acesso_rh_revogado',r.uid,{kind:'ws',reference});
+      }
+      audit(c,actor,'modalidade_atualizada',c,{previous:co.service_mode,current:mode,reference});return {ok:true};
     });
   }
   function scanCompanyAlerts(c,nowMs=Date.now()){
@@ -233,7 +317,25 @@ export function createStore(filename) {
     return marks;
   }
   return {
-    close: () => db.close(), provision,
+    close: () => db.close(), provision, assignRh, revokeRh, setServiceMode,
+    monthlyReport(c,u,month){return tx(()=>{
+      member(c,u,true,'rh');
+      let period;try{period=monthPeriod(month);}catch{fail(400,'Informe um mês válido.');}
+      const workers=all("SELECT * FROM members WHERE company_id=? AND role='motorista' AND status!='convidado' ORDER BY uid LIMIT 501",c);
+      if(workers.length>500)fail(413,'Relatório acima de 500 colaboradores; use espelhos individuais.');
+      let markCount=0;
+      const rows=[];
+      for(const raw of workers){
+        const worker=info(raw),marks=calendarMarks(c,worker.uid,period);markCount+=marks.length;
+        if(markCount>30000)fail(413,'Volume mensal muito alto; use espelhos individuais.');
+        const offs=all('SELECT day,status FROM calendar_days_off WHERE company_id=? AND uid=? AND day BETWEEN ? AND ?',c,worker.uid,period.from,period.to);
+        const alerts=all('SELECT local_day FROM point_alerts WHERE company_id=? AND uid=? AND resolved_at IS NULL AND local_day BETWEEN ? AND ?',c,worker.uid,period.from,period.to);
+        const data=summarizeCalendar(period,marks,offs,alerts);
+        rows.push({worker:{name:worker.profile.name,registration:worker.profile.registration,status:worker.status},totals:data.totals,days:data.days.map(({day,status,points,alert_count})=>({day,status,points,alert_count}))});
+      }
+      audit(c,u,'relatorio_mensal_consultado',c,{month,workers:rows.length,markCount});
+      return {company:{id:c,name:company(c).name},period,workers:rows};
+    });},
     calendar(c,u,{month,memberId}={}){
       return tx(()=>{
         const {admin,worker}=calendarAccess(c,u,memberId);
@@ -308,7 +410,7 @@ export function createStore(filename) {
       });
     },
     listMemberships(u) {
-      return all('SELECT m.company_id,m.role,m.status,m.accepted_at,m.ended_at,c.name FROM members m JOIN companies c ON c.id=m.company_id WHERE m.uid=? ORDER BY c.name',u);
+      return all('SELECT m.company_id,m.role,m.status,m.accepted_at,m.ended_at,m.rh_kind,c.name,c.service_mode FROM members m JOIN companies c ON c.id=m.company_id WHERE m.uid=? ORDER BY c.name',u);
     },
     detail(c,u) {
       const m=member(c,u); const co=company(c);
@@ -379,29 +481,50 @@ export function createStore(filename) {
     }); },
     invite(c,u,body) {
       member(c,u,true,'rh'); const target=uid(body.uid);
-      const profile={name:text(body.name,'Nome',120,true),registration:text(body.registration??'','Matrícula',50),cargo:text(body.cargo??'Motorista','Cargo',100),admission:text(body.admission??'','Admissão',10),unit:text(body.unit??'','Unidade',120),vehicles:text(body.vehicles??'','Veículos',500)};
-      if(profile.admission && !/^\d{4}-\d{2}-\d{2}$/.test(profile.admission)) fail(400,'Data de admissão inválida.');
+      // The legacy role input is ignored; invitations only ever create motorists.
+      onlyFields(body,['uid','name','registration','cargo','admission','unit','vehicles','whatsapp','contact_email','role']);
+      const profile=driverProfile(body);
       return tx(()=>{
         member(c,u,true,'rh');
         if(get('SELECT uid FROM members WHERE company_id=? AND uid=?',c,target)) fail(409,'Já existe vínculo ou histórico para esta conta.');
-        run('INSERT INTO members VALUES (?,?,?,?,?,?,?,?)',c,target,'motorista','convidado',JSON.stringify(profile),now(),null,null);
+        run('INSERT INTO members (company_id,uid,role,status,profile,created_at,accepted_at,ended_at,rh_kind) VALUES (?,?,?,?,?,?,?,?,NULL)',c,target,'motorista','convidado',JSON.stringify(profile),now(),null,null);
         audit(c,u,'motorista_convidado',target);
         return {ok:true};
       });
     },
+    updateDriver(c,u,body){return tx(()=>{
+      member(c,u,true,'rh');
+      onlyFields(body,['uid','name','registration','cargo','admission','unit','vehicles','whatsapp','contact_email']);
+      const target=uid(body.uid),worker=member(c,target,false,'motorista');
+      if(worker.status==='encerrado')fail(409,'Vínculo encerrado.');
+      const next=driverProfile({...worker.profile,...body});
+      const changed=Object.keys(next).filter(k=>(worker.profile[k]??'')!==next[k]);
+      run('UPDATE members SET profile=? WHERE company_id=? AND uid=?',JSON.stringify(next),c,target);
+      // Do not replicate personal contact numbers in the audit log.
+      audit(c,u,'cadastro_motorista_atualizado',target,{fields:changed});
+      return {ok:true};
+    });},
+    updateOwnContact(c,u,body){return tx(()=>{
+      const worker=member(c,u,true,'motorista');
+      onlyFields(body,['whatsapp','contact_email']);
+      const profile={...worker.profile,whatsapp:whatsapp(body.whatsapp??worker.profile.whatsapp),contact_email:contactEmail(body.contact_email??worker.profile.contact_email)};
+      run('UPDATE members SET profile=? WHERE company_id=? AND uid=?',JSON.stringify(profile),c,u);
+      audit(c,u,'contato_motorista_atualizado',u,{fields:['whatsapp','contact_email']});
+      return {ok:true};
+    });},
     accept(c,u) { return tx(()=>{
       const m=member(c,u); if(m.status!=='convidado'||m.role!=='motorista') fail(409,'Não existe convite pendente.');
       run("UPDATE members SET status='ativo', accepted_at=? WHERE company_id=? AND uid=?",now(),c,u);
       audit(c,u,'vinculo_aceito',u); return {ok:true};
     }); },
     end(c,u,target) { target=uid(target); return tx(()=>{
-      member(c,u,true,'rh'); const m=member(c,target);
+      internalRh(c,u); const m=member(c,target);
       if(m.role!=='motorista'||m.status==='encerrado') fail(409,'Não é possível encerrar esse vínculo.');
       run("UPDATE members SET status='encerrado', ended_at=? WHERE company_id=? AND uid=?",now(),c,target);
       audit(c,u,'vinculo_encerrado',target); return {ok:true};
     }); },
     updateCompany(c,u,body) { return tx(()=>{
-      member(c,u,true,'rh');
+      internalRh(c,u);
       const profile={unit:text(body.unit??'','Unidade',120),rules:text(body.rules??'','Regras',4000),contacts:text(body.contacts??'','Contatos',2000),notices:text(body.notices??'','Comunicados',4000),documents:text(body.documents??'','Orientações',4000)};
       run('UPDATE companies SET profile=? WHERE id=?',JSON.stringify(profile),c);
       audit(c,u,'dados_empresa_atualizados',c); return {ok:true};
