@@ -1,15 +1,15 @@
 <!doctype html>
 <html lang="pt-BR">
 <head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="theme-color" content="#11251e"><title>Minha Empresa | Jornada na Estrada</title><link rel="stylesheet" href="/style.css"><script type="module" src="/app.js"></script></head>
-<body><header><div class="top"><div class="brand"><span class="mark" aria-hidden="true">JE</span><div><strong>Jornada na Estrada</strong><small>Empresarial</small></div></div><button id="logout" class="quiet" hidden>Sair</button></div></header>
+<body><header><div class="top"><div class="brand"><span class="mark" aria-hidden="true">JE</span><div><strong id="brandName">Jornada na Estrada</strong><small id="brandCaption">Registro de ponto</small></div></div><button id="logout" class="quiet" hidden>Sair</button></div></header>
 <main>
 <section id="loginPanel" class="login card">
   <p class="eyebrow">ÁREA EMPRESARIAL</p><h1>Minha Empresa</h1><p class="muted">Entre com sua conta Jornada na Estrada para acessar seus vínculos profissionais.</p>
   <form id="login"><label>E-mail<input name="email" type="email" autocomplete="username" maxlength="254" required></label><label>Senha<input name="password" type="password" autocomplete="current-password" maxlength="128" required></label><button type="submit" class="primary">Entrar</button></form>
-  <p class="note">O acompanhamento pessoal permanece no aplicativo original. Esta é uma área empresarial em validação.</p>
+  <p class="note">Área de registro de ponto em validação. GPS, cronômetros e deslocamentos pessoais não são compartilhados com a empresa.</p>
 </section>
 <section id="dashboard" hidden>
-  <div class="title-row"><div><p class="eyebrow">ÁREA EMPRESARIAL</p><h1>Minha Empresa</h1><p class="muted" id="email"></p></div><button id="refresh" class="quiet">Atualizar</button></div>
+  <div class="title-row"><div><p class="eyebrow">ÁREA EMPRESARIAL</p><h1 id="dashboardTitle">Minha Empresa</h1><p class="muted" id="email"></p></div><button id="refresh" class="quiet">Atualizar</button></div>
   <div class="card" id="identity"><h2>Meu identificador de conta</h2><p class="muted">Envie este identificador ao RH para receber um convite. Nunca compartilhe sua senha.</p><div class="copy"><code id="uid"></code><button class="quiet" id="copy">Copiar</button></div></div>
   <section class="card"><h2>Meus vínculos</h2><label for="companies">Empresa</label><select id="companies"></select><p class="muted" id="noCompanies" hidden>Nenhum vínculo encontrado. Solicite um convite ao RH e toque em Atualizar.</p></section>
   <div id="companyPanel"></div>

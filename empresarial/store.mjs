@@ -27,7 +27,11 @@ const correctionTypes = ['inicio_jornada','inicio_refeicao','fim_refeicao','inic
 
 const punchTypes = new Set(correctionTypes);
 const uuidPattern = /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/;
+function onlyFields(body,allowed) {
+  if(Object.keys(body).some(k=>!allowed.includes(k)))fail(400,'Campos não permitidos. O controle empresarial recebe somente dados de marcação.');
+}
 function punchPayload(body) {
+  onlyFields(body,['event_id','event_type','captured_at','offset_minutes']);
   const event_id=body.event_id, event_type=body.event_type, captured_at=body.captured_at, offset_minutes=body.offset_minutes;
   if (typeof event_id!=='string'||!uuidPattern.test(event_id)||!punchTypes.has(event_type)) fail(400,'Identificador ou tipo de marcação inválido.');
   if (typeof captured_at!=='string'||!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(captured_at)||!Number.isFinite(Date.parse(captured_at))||new Date(captured_at).toISOString()!==captured_at) fail(400,'Horário de captura inválido.');
@@ -46,6 +50,18 @@ function cursorDecode(value) {
     if(typeof at!=='string'||!Number.isFinite(Date.parse(at))||new Date(at).toISOString()!==at||typeof id!=='string'||!uuidPattern.test(id))throw Error();
     return [at,id];
   } catch { fail(400,'Cursor de histórico inválido.'); }
+}
+
+function reportPeriod(from,to) {
+  const valid=d=>typeof d==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(d)&&Number.isFinite(Date.parse(d+'T00:00:00.000Z'))&&new Date(d+'T00:00:00.000Z').toISOString().slice(0,10)===d;
+  if(!valid(from)||!valid(to)||from>to||(Date.parse(to)-Date.parse(from))/86400000>61)fail(400,'Informe um período válido de até 62 dias.');
+  return {from,to};
+}
+function requestedTime(value) {
+  const s=text(value,'Horário solicitado',40,true);
+  if(!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(s)||!Number.isFinite(Date.parse(s))||new Date(s).toISOString()!==s)fail(400,'Horário solicitado inválido.');
+  if(Date.parse(s)>Date.now()+60000)fail(400,'Horário solicitado não pode estar no futuro.');
+  return s;
 }
 
 export function createStore(filename) {
@@ -85,6 +101,21 @@ export function createStore(filename) {
       PRIMARY KEY(company_id,uid,event_id),
       FOREIGN KEY(company_id,uid) REFERENCES members(company_id,uid)
     );
+    CREATE TABLE IF NOT EXISTS punch_adjustments (
+      id TEXT PRIMARY KEY, correction_id TEXT NOT NULL UNIQUE REFERENCES corrections(id),
+      company_id TEXT NOT NULL, uid TEXT NOT NULL, original_event_id TEXT,
+      event_type TEXT NOT NULL, effective_at TEXT NOT NULL, offset_minutes INTEGER NOT NULL,
+      approved_at TEXT NOT NULL, reviewed_by TEXT NOT NULL,
+      FOREIGN KEY(company_id,uid) REFERENCES members(company_id,uid),
+      FOREIGN KEY(company_id,uid,original_event_id) REFERENCES punches(company_id,uid,event_id),
+      UNIQUE(company_id,uid,original_event_id)
+    );
+    CREATE TRIGGER IF NOT EXISTS adjustments_no_update BEFORE UPDATE ON punch_adjustments
+      BEGIN SELECT RAISE(ABORT,'Ajuste aprovado não pode ser alterado'); END;
+    CREATE TRIGGER IF NOT EXISTS adjustments_no_delete BEFORE DELETE ON punch_adjustments
+      BEGIN SELECT RAISE(ABORT,'Ajuste aprovado não pode ser excluído'); END;
+    CREATE INDEX IF NOT EXISTS adjustments_member_time ON punch_adjustments(company_id,uid,effective_at);
+    CREATE INDEX IF NOT EXISTS punches_member_time ON punches(company_id,uid,captured_at);
     CREATE INDEX IF NOT EXISTS punches_company_received ON punches(company_id,received_at DESC,receipt_id DESC);
     CREATE INDEX IF NOT EXISTS punches_member_received ON punches(company_id,uid,received_at DESC,receipt_id DESC);
     CREATE TRIGGER IF NOT EXISTS punches_no_update BEFORE UPDATE ON punches
@@ -94,6 +125,11 @@ export function createStore(filename) {
     CREATE INDEX IF NOT EXISTS members_uid ON members(uid);
     CREATE INDEX IF NOT EXISTS corrections_company ON corrections(company_id,created_at);
   `);
+  // Additive migration: older review records retain their original contents and are not silently applied.
+  const columns=db.prepare('PRAGMA table_info(corrections)').all().map(c=>c.name);
+  if(!columns.includes('original_event_id'))db.exec('ALTER TABLE corrections ADD COLUMN original_event_id TEXT');
+  if(!columns.includes('offset_minutes'))db.exec('ALTER TABLE corrections ADD COLUMN offset_minutes INTEGER');
+  db.exec('CREATE INDEX IF NOT EXISTS corrections_member_original ON corrections(company_id,uid,original_event_id,status)');
   const get = (sql,...args) => db.prepare(sql).get(...args);
   const all = (sql,...args) => db.prepare(sql).all(...args);
   const run = (sql,...args) => db.prepare(sql).run(...args);
@@ -161,6 +197,32 @@ export function createStore(filename) {
       const page=rows.slice(0,100);
       return {punches:page,next_cursor:rows.length>100?cursorEncode(page.at(-1)):null};
     },
+    statement(c,u,{from,to,memberId}={}) { return tx(()=>{
+      const m=member(c,u),period=reportPeriod(from,to);
+      if(m.status==='convidado')fail(403,'Espelho indisponível.');
+      const admin=m.role==='rh';
+      if(admin&&m.status!=='ativo')fail(403,'Acesso não autorizado.');
+      if(!admin&&memberId&&memberId!==u)fail(403,'Somente seu próprio espelho está disponível.');
+      const target=admin?uid(memberId??''):u,worker=member(c,target,false,'motorista');
+      if(worker.status==='convidado')fail(403,'Vínculo ainda não confirmado.');
+      // Dates use the UTC offset saved with each mark, rather than the viewer's current timezone.
+      const od="strftime('%Y-%m-%d',p.captured_at,printf('%+d minutes',p.offset_minutes))";
+      const ad="strftime('%Y-%m-%d',a.effective_at,printf('%+d minutes',a.offset_minutes))";
+      const originals=all(`SELECT p.*,a.id AS adjustment_id,${od} AS local_day
+        FROM punches p LEFT JOIN punch_adjustments a ON a.company_id=p.company_id AND a.uid=p.uid AND a.original_event_id=p.event_id
+        WHERE p.company_id=? AND p.uid=? AND ${od} BETWEEN ? AND ? ORDER BY p.captured_at,p.event_id LIMIT 5001`,c,target,period.from,period.to);
+      const adjustments=all(`SELECT a.*,r.kind,r.reason,r.review_note,p.captured_at AS original_at,p.event_type AS original_type,p.offset_minutes AS original_offset_minutes,${ad} AS local_day,${od} AS original_local_day
+        FROM punch_adjustments a JOIN corrections r ON r.id=a.correction_id
+        LEFT JOIN punches p ON p.company_id=a.company_id AND p.uid=a.uid AND p.event_id=a.original_event_id
+        WHERE a.company_id=? AND a.uid=? AND ((${ad} BETWEEN ? AND ?) OR (${od} BETWEEN ? AND ?))
+        ORDER BY a.effective_at,a.id LIMIT 5001`,c,target,period.from,period.to,period.from,period.to);
+      if(originals.length>5000||adjustments.length>5000)fail(413,'Período muito amplo para o volume de eventos. Reduza o intervalo.');
+      const effective=[
+        ...originals.filter(p=>!p.adjustment_id).map(p=>({source:'original',id:p.event_id,event_type:p.event_type,at:p.captured_at,offset_minutes:p.offset_minutes,local_day:p.local_day,receipt_id:p.receipt_id,clock_status:p.clock_status})),
+        ...adjustments.filter(a=>a.local_day>=period.from&&a.local_day<=period.to).map(a=>({source:'ajuste',id:a.id,event_type:a.event_type,at:a.effective_at,offset_minutes:a.offset_minutes,local_day:a.local_day,original_event_id:a.original_event_id,correction_id:a.correction_id}))
+      ].sort((a,b)=>a.local_day.localeCompare(b.local_day)||a.at.localeCompare(b.at)||a.id.localeCompare(b.id));
+      return {company:{id:c,name:company(c).name},worker:{uid:target,name:worker.profile.name,registration:worker.profile.registration,status:worker.status},period,originals,adjustments,effective};
+    }); },
     invite(c,u,body) {
       member(c,u,true,'rh'); const target=uid(body.uid);
       const profile={name:text(body.name,'Nome',120,true),registration:text(body.registration??'','Matrícula',50),cargo:text(body.cargo??'Motorista','Cargo',100),admission:text(body.admission??'','Admissão',10),unit:text(body.unit??'','Unidade',120),vehicles:text(body.vehicles??'','Veículos',500)};
@@ -192,29 +254,40 @@ export function createStore(filename) {
     }); },
     requestCorrection(c,u,b) { return tx(()=>{
       member(c,u,true,'motorista');
+      onlyFields(b,['kind','event_type','original_event_id','requested_at','offset_minutes','reason']);
       const kind=text(b.kind,'Tipo de correção',20,true);
       if(!['incluir','corrigir'].includes(kind)||!correctionTypes.includes(b.event_type)) fail(400,'Tipo de solicitação inválido.');
-      const date=(v, label)=>{
-        const s=text(v,label,40,true);
-        if(!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d{3})?)?(Z|[+-]\d{2}:\d{2})$/.test(s)||!Number.isFinite(Date.parse(s))) fail(400,label+' inválido.');
-        if(Date.parse(s)>Date.now()+60000) fail(400,label+' não pode estar no futuro.');
-        return new Date(s).toISOString();
-      };
-      const original=kind==='corrigir'?date(b.original_at,'Horário original'):null;
-      const requested=date(b.requested_at,'Horário solicitado'), reason=text(b.reason,'Justificativa',1000,true);
+      let original=null;
+      if(kind==='corrigir'){
+        if(typeof b.original_event_id!=='string'||!uuidPattern.test(b.original_event_id))fail(400,'Selecione a marcação original confirmada.');
+        original=get('SELECT * FROM punches WHERE company_id=? AND uid=? AND event_id=?',c,u,b.original_event_id);
+        if(!original)fail(404,'Marcação original não encontrada.');
+        if(get("SELECT id FROM corrections WHERE company_id=? AND uid=? AND original_event_id=? AND status IN ('pendente','aprovada')",c,u,b.original_event_id))fail(409,'Já existe uma correção pendente ou aprovada para esta marcação.');
+      }else if(b.original_event_id!==null&&b.original_event_id!==undefined&&b.original_event_id!=='')fail(400,'Inclusão não deve referenciar uma marcação existente.');
+      const requested=requestedTime(b.requested_at), reason=text(b.reason,'Justificativa',1000,true);
+      if(!Number.isInteger(b.offset_minutes)||Math.abs(b.offset_minutes)>840)fail(400,'Fuso horário inválido.');
       const id=randomUUID();
-      run('INSERT INTO corrections VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)',id,c,u,kind,b.event_type,original,requested,reason,'pendente',now(),null,null,null);
-      audit(c,u,'correcao_solicitada',id); return {id};
+      run('INSERT INTO corrections (id,company_id,uid,kind,event_type,original_at,requested_at,reason,status,created_at,reviewed_at,reviewed_by,review_note,original_event_id,offset_minutes) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',id,c,u,kind,b.event_type,original?.captured_at??null,requested,reason,'pendente',now(),null,null,null,original?.event_id??null,b.offset_minutes);
+      audit(c,u,'correcao_solicitada',id,{original_event_id:original?.event_id??null}); return {id};
     }); },
     review(c,u,id,b) { return tx(()=>{
       member(c,u,true,'rh');
+      onlyFields(b,['decision','note']);
       const decision=b.decision; if(!['aprovada','recusada'].includes(decision)) fail(400,'Decisão inválida.');
       const note=text(b.note,'Parecer',1000,true);
       const r=get('SELECT * FROM corrections WHERE company_id=? AND id=?',c,id);
       if(!r) fail(404,'Solicitação não encontrada.');
       if(r.status!=='pendente') fail(409,'Solicitação já analisada.');
-      run('UPDATE corrections SET status=?, reviewed_at=?, reviewed_by=?, review_note=? WHERE company_id=? AND id=?',decision,now(),u,note,c,id);
-      audit(c,u,'correcao_'+decision,id); return {ok:true};
+      const reviewed=now();let adjustment_id=null;
+      if(decision==='aprovada'){
+        if(!Number.isInteger(r.offset_minutes)||(r.kind==='corrigir'&&!r.original_event_id))fail(409,'Solicitação antiga sem referência verificável. Recuse e solicite novo registro.');
+        if(r.original_event_id&&get('SELECT id FROM punch_adjustments WHERE company_id=? AND uid=? AND original_event_id=?',c,r.uid,r.original_event_id))fail(409,'A marcação já tem um ajuste aprovado.');
+        adjustment_id=randomUUID();
+        run('INSERT INTO punch_adjustments (id,correction_id,company_id,uid,original_event_id,event_type,effective_at,offset_minutes,approved_at,reviewed_by) VALUES (?,?,?,?,?,?,?,?,?,?)',
+          adjustment_id,id,c,r.uid,r.original_event_id,r.event_type,r.requested_at,r.offset_minutes,reviewed,u);
+      }
+      run('UPDATE corrections SET status=?, reviewed_at=?, reviewed_by=?, review_note=? WHERE company_id=? AND id=?',decision,reviewed,u,note,c,id);
+      audit(c,u,'correcao_'+decision,id,{adjustment_id,original_event_id:r.original_event_id}); return {ok:true,adjustment_id};
     }); }
   };
 }

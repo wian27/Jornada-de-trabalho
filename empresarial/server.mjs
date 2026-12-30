@@ -5,7 +5,7 @@ import { fileURLToPath } from 'node:url';
 import { AppError, createStore, code } from './store.mjs';
 import { firebaseVerifier } from './auth.mjs';
 const root=dirname(fileURLToPath(import.meta.url));
-const assets={'/':['index.html','text/html; charset=utf-8'],'/app.js':['app.js','text/javascript; charset=utf-8'],'/style.css':['style.css','text/css; charset=utf-8'],'/punch-queue.js':['punch-queue.js','text/javascript; charset=utf-8'],'/sw.js':['sw.js','text/javascript; charset=utf-8']};
+const assets={'/':['index.html','text/html; charset=utf-8'],'/app.js':['app.js','text/javascript; charset=utf-8'],'/style.css':['style.css','text/css; charset=utf-8'],'/punch-queue.js':['punch-queue.js','text/javascript; charset=utf-8'],'/sw.js':['sw.js','text/javascript; charset=utf-8'],'/statement-export.js':['statement-export.js','text/javascript; charset=utf-8']};
 export function readConfig(){
   let c={};try{c=JSON.parse(readFileSync(resolve(root,'../dist/versao/config.json'),'utf8'));}catch{}
   return {firebaseApiKey:process.env.FIREBASE_API_KEY||c.firebaseApiKey,firebaseProjectId:process.env.FIREBASE_PROJECT_ID||c.firebaseProjectId};
@@ -38,6 +38,7 @@ export function createApp({store,verify,config}){
       const c=code(p[1]),action=p[2]??'';
       if(method==='GET'&&!action)return json(res,200,store.detail(c,u.uid));
       if(method==='GET'&&action==='punches')return json(res,200,store.listPunches(c,u.uid,url.searchParams.get('cursor')));
+      if(method==='GET'&&action==='statement')return json(res,200,store.statement(c,u.uid,{from:url.searchParams.get('from'),to:url.searchParams.get('to'),memberId:url.searchParams.get('member')}));
       if(method!=='POST')return json(res,405,{error:'Método indisponível.'});
       const b=await body(req);
       let result;

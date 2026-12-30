@@ -1,6 +1,12 @@
-# Jornada na Estrada Empresarial — fases 1 e 2: Minha Empresa e marcações
+# Jornada na Estrada Empresarial — fases 1, 2 e 3: Minha Empresa, marcações e painel de ponto
 
-Módulo independente de validação. Não altera os cronômetros, APK, site pessoal, regras do Firestore ou banco de dados existente. A autenticação reaproveita as contas Firebase, mas os dados empresariais ficam num banco SQLite separado para o piloto.
+Módulo independente de validação. A empresa utiliza um painel de ponto, não o monitoramento pessoal do motorista. O Jornada na Estrada pessoal permanece exclusivo do motorista, inclusive quando não existe vínculo empresarial. Não altera os cronômetros, APK, site pessoal, regras do Firestore ou banco de dados existente. A autenticação reaproveita as contas Firebase, mas os dados empresariais ficam num banco SQLite separado para o piloto.
+
+## Regra de arquitetura — separação de informações
+
+- **Motorista:** GPS e coordenadas, velocidade, cronômetros pessoais, deslocamentos, detecção de movimento, alertas, previsões e histórico pessoal continuam no ambiente privado. A detecção pode sugerir uma marcação ao condutor; não cria ponto empresarial automaticamente.
+- **Empresa:** o painel web disponibiliza apenas vínculos/cadastro funcional necessários, marcações manuais e confirmações, solicitações, decisões, espelhos e documentos do ponto. Nenhum dado de telemetria, GPS, velocidade, deslocamento, cronômetro ou alerta pessoal será enviado à transportadora. O rastreamento do veículo, se existente, fica fora deste projeto.
+- O servidor empresarial usa banco separado, reutilizando somente a identidade da conta. Não consulta o Firestore pessoal. A API de marcação e de ajustes rejeita campos desconhecidos, incluindo localização e dados de telemetria. Não criar integração empresarial com GPS Caminhoneiro Seguro ou com registros pessoais.
 
 ## Implementado
 
@@ -8,7 +14,7 @@ Módulo independente de validação. Não altera os cronômetros, APK, site pess
 - RH provisionado por operador autorizado (CLI local), convite destinado a um UID específico e aceite explícito pelo motorista.
 - Cadastro funcional, matrícula, admissão, cargo, unidade e descrição dos veículos no convite.
 - Informações corporativas: regras, contatos, comunicados e orientações documentais, editáveis pelo RH.
-- Solicitação de inclusão/correção de marcação, justificativa, parecer e acompanhamento de status. Aprovar uma solicitação NÃO cria ou altera ponto oficial.
+- Solicitação de inclusão/correção de marcação, justificativa, parecer e acompanhamento de status. A aprovação gera um ajuste separado no espelho técnico, implementado na fase 3; nunca modifica o evento original e não constitui ponto oficial.
 - Encerramento de vínculo impede novas solicitações e acesso ao conteúdo corporativo atual, mantém os dados funcionais e solicitações históricas.
 - Trilha de ações no servidor. Não expõe operações para alterar ou apagar a trilha.
 - Verificação da conta no Firebase via Identity Toolkit (confirmação remota do ID token, projeto e UID), autorização no servidor por empresa, usuário, função e estado do vínculo.
@@ -49,13 +55,22 @@ Teste opcional de interface: com Playwright e Chromium instalados, execute `node
 
 Os testes da fase 2 simulam falta de confirmação após commit, reenvio idempotente, resposta inválida, isolamento de tenant, falhas permanentes, paginação, reabertura do banco e preservação de eventos. A lógica da fila é testada por adaptador em memória; a persistência IndexedDB real, o service worker e o fluxo de interface precisam ser validados no navegador/Android. O smoke de navegador inclui cenário offline, reabertura, relogin e recuperação de marcação.
 
+## Fase 3 — painel de ponto e espelho técnico
+
+- RH seleciona colaborador e datas locais (até 62 dias); motorista consulta apenas o próprio vínculo, mesmo depois de encerrado. A apresentação usa o deslocamento UTC original salvo em cada evento, sem substituir por fuso atual do visualizador.
+- Espelho mostra as marcações consideradas e mantém, em seções auditáveis, todos os originais do período e ajustes relacionados. Exportação CSV identifica as camadas ORIGINAL, AJUSTE e APURADO, IDs, horário UTC/deslocamento, motivo, responsável e parecer do RH; há proteção contra fórmulas injetadas em campos textuais.
+- Correção exige identificador de marcação original da mesma empresa e da mesma conta. A marcação original não é reescrita; a aprovação cria registro separado, com trilha e vínculo. Inclusão de ponto esquecido gera ajuste sem original. Recusa não altera o espelho. Uma marcação aceita apenas um ajuste aprovado nesta etapa; nova revisão de ajuste já aprovado é funcionalidade futura.
+- O espelho trata um ajuste que muda a data local: mostra o original preservado no dia anterior e o horário considerado no novo dia. Nenhuma estimativa de horas, direção, folha de pagamento ou cálculo de direitos é feita nesta fase.
+- A migração adiciona campos novos sem apagar registros antigos. Solicitações históricas sem referência/fuso verificáveis não são aplicadas automaticamente; o RH deve recusar e solicitar novo pedido quando pendente.
+- Os testes incluem isolamento por empresa e colaborador, rejeição de GPS na API, datas locais, inclusão, correção/recusa, migração e imutabilidade dos ajustes, exportação CSV. A UI foi preparada, mas ainda precisa de homologação em navegador e Android.
+
 ## Próximas etapas antes de uso real
 
 - Validação de login contra um ambiente Firebase de teste, teste visual e avaliação mobile.
 - Hospedagem de homologação HTTPS, configuração de segurança, rate limiting, backup/recuperação, retenção/LGPD, tratamento de incidentes e integração de exclusão/encerramento de conta.
 - Administração de empresas e RH por master auditado; atualização funcional, recontratação e gestão de veículos com cadastro próprio.
-- Documentos PDF, anexos, comprovantes, notificações, regras estruturadas e alertas.
-- Motor de apuração de jornada e alertas preventivos de direção, ajustes aprovados vinculados a marcações originais, fluxo explícito de resolução de pontos rejeitados e validação trabalhista e de segurança antes de operar como ponto oficial.
-- Integrações opcionais com GPS Caminhoneiro Seguro e WS Gestão ERP.
+- Documentos PDF e comprovantes oficiais assinados, anexos e notificações de ponto; classificação e requisitos técnicos/trabalhistas a validar.
+- Fluxo explícito de resolução de pontos rejeitados, nova revisão de ajuste já aprovado, e validação trabalhista e de segurança antes de operar como ponto oficial. Cronômetros e alertas preventivos de direção evoluem apenas no aplicativo pessoal do motorista.
+- Integração opcional com RH do WS Gestão ERP, somente para vínculos e registros de ponto autorizados. Nenhuma integração de telemetria com o painel empresarial.
 
 Esta fase não é um registrador eletrônico de ponto homologado, não gera folha de pagamento e ainda não integra o fluxo de GPS pessoal. Não implantar em produção sem validação das etapas acima.

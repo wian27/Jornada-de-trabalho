@@ -48,6 +48,12 @@ try{
   await page.getByLabel('Parecer do RH').fill('Conferido.');
   await page.getByRole('button',{name:'Registrar decisão'}).click();
   await page.getByText('Aprovada',{exact:true}).waitFor();
+  await page.getByLabel('Data inicial').fill('2025-01-01');
+  await page.getByLabel('Data final').fill('2025-01-01');
+  await page.getByRole('button',{name:'Consultar espelho'}).click();
+  await page.getByText('Marcações consideradas',{exact:true}).waitFor();
+  await page.getByText('Ajuste aprovado',{exact:true}).waitFor();
+  assert.equal(await page.getByRole('button',{name:'Baixar CSV'}).isEnabled(),true);
   assert.deepEqual(errors,[]);
   console.log('Smoke UI: login, aceite, solicitação, RH, aprovação, sem overflow móvel e sem erros JS.');
 }finally{await browser.close();await new Promise(r=>app.close(r));store.close();}

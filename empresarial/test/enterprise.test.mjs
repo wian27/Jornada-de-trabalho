@@ -1,5 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
 import { createStore } from '../store.mjs';
 import { createApp } from '../server.mjs';
 import { firebaseVerifier } from '../auth.mjs';
@@ -35,7 +36,9 @@ test('isolamento de empresas, vínculo, dados de RH, correção e auditoria via 
   d=await call(a,'driver-a');assert.equal(d.company.profile.unit,'Matriz');assert.equal(d.member.profile.registration,'42');assert.equal(d.members,undefined);assert.equal(d.audit,undefined);
   await call(b,'driver-a',undefined,403);
   await call(a+'/profile','driver-a',{unit:'alterado'},403);
-  const req={kind:'corrigir',event_type:'inicio_jornada',original_at:'2025-01-01T07:00:00-04:00',requested_at:'2025-01-01T06:58:00-04:00',reason:'Horário incorreto'};
+  const original={event_id:randomUUID(),event_type:'inicio_jornada',captured_at:'2025-01-01T11:00:00.000Z',offset_minutes:-240};
+  await call(a+'/punches','driver-a',original);
+  const req={kind:'corrigir',event_type:'inicio_jornada',original_event_id:original.event_id,requested_at:'2025-01-01T10:58:00.000Z',offset_minutes:-240,reason:'Horário incorreto'};
   await call(a+'/corrections','driver-a',{...req,requested_at:'not-a-date'},400);
   const r=await call(a+'/corrections','driver-a',req);
   await call(a+'/corrections/'+r.id+'/review','driver-a',{decision:'aprovada',note:'x'},403);

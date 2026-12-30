@@ -1,4 +1,5 @@
 import { createIndexedQueue, capturePunch, flushQueue, validReceipt } from './punch-queue.js';
+import { makeStatementCsv } from './statement-export.js';
 const $=id=>document.getElementById(id);
 const el=(tag,txt='',cls='')=>{const n=document.createElement(tag);if(txt)n.textContent=txt;if(cls)n.className=cls;return n;};
 const append=(p,...children)=>{p.append(...children);return p;};
@@ -8,9 +9,9 @@ const kinds={inicio_jornada:'Início de jornada',inicio_refeicao:'Início de ref
 const fmt=s=>s?new Date(s).toLocaleString('pt-BR'):'—';
 let token='',me=null,selected='',epoch=0,config;
 const queue=createIndexedQueue();
-let syncing=false,punchView=null,captureBusy=false;
+let syncing=false,punchView=null,captureBusy=false,correctionEditor=null;
 function status(message='',error=false){$('status').hidden=!message;$('status').textContent=message;$('status').classList.toggle('error',error);}
-function logout(message=''){epoch++;token='';me=null;selected='';punchView=null;$('dashboard').hidden=true;$('logout').hidden=true;$('loginPanel').hidden=false;$('companyPanel').replaceChildren();$('companies').replaceChildren();$('login').reset();status(message);}
+function logout(message=''){epoch++;token='';me=null;selected='';punchView=null;correctionEditor=null;$('brandName').textContent='Jornada na Estrada';$('brandCaption').textContent='Registro de ponto';$('dashboard').hidden=true;$('logout').hidden=true;$('loginPanel').hidden=false;$('companyPanel').replaceChildren();$('companies').replaceChildren();$('login').reset();status(message);}
 async function api(path,body){
   const sessionEpoch=epoch;
   const response=await fetch('/api'+path,{method:body===undefined?'GET':'POST',headers:{Authorization:'Bearer '+token,...(body===undefined?{}:{'Content-Type':'application/json'})},body:body===undefined?undefined:JSON.stringify(body),signal:AbortSignal.timeout(15000)});
@@ -58,33 +59,39 @@ function form(fields,label,action){
 }
 async function load(){
   const c=selected,p=$('companyPanel');
-  if(!c){p.replaceChildren();punchView=null;return;}
+  if(!c){p.replaceChildren();punchView=null;correctionEditor=null;$('dashboardTitle').textContent='Minha Empresa';$('brandName').textContent='Jornada na Estrada';$('brandCaption').textContent='Registro de ponto';$('identity').hidden=false;return;}
   if(punchView?.company!==c){p.replaceChildren();punchView=null;}
   const d=await api('/companies/'+encodeURIComponent(c));if(c!==selected)return;p.replaceChildren();punchView=null;render(d,c,p);
 }
 async function mutate(c,route,data,message){await api('/companies/'+encodeURIComponent(c)+'/'+route,data);if(c===selected)await refresh();status(message);}
 function render(d,c,p){
-  const {company,member}=d,profile=member.profile;
+  const {company,member}=d,profile=member.profile,admin=member.role==='rh';
+  correctionEditor=null;
+  $('dashboardTitle').textContent=admin?'Painel de ponto':'Minha Empresa';
+  $('brandName').textContent=admin?'Painel de ponto':'Jornada na Estrada';$('brandCaption').textContent=admin?'Ecossistema WS':'Registro de ponto';
+  $('identity').hidden=admin;
+
   const header=section(company.name,'company');
   append(header,badge(member.status),el('p',member.role==='rh'?'Administração de RH':profile.cargo||'Motorista','muted'),el('p','Código: '+company.id,'subtle'));
   p.append(header);
   if(member.status==='convidado'){
     const card=section('Confirme seu vínculo');append(card,el('p','Você recebeu um convite desta empresa. Revise seus dados antes de confirmar.'),item('Colaborador',profile.name),item('Matrícula',profile.registration),button('Aceitar vínculo',ev=>{if(confirm('Confirmar seu vínculo com '+company.name+'?'))void busy(ev.currentTarget,()=>mutate(c,'accept',{},'Vínculo confirmado.'));},'primary'));p.append(card);return;
   }
+  if(admin&&member.status==='ativo')p.append(statementSection(d,c));
   if(member.status==='ativo'||(member.status==='encerrado'&&member.role==='motorista'))p.append(punchSection(d,c));
-  const functional=section('Meus dados funcionais');functional.append(append(el('div','','grid'),item('Colaborador',profile.name),item('Matrícula',profile.registration),item('Cargo',profile.cargo),item('Admissão',profile.admission),item('Unidade',profile.unit),item('Veículos vinculados',profile.vehicles)));p.append(functional);
+  if(!admin&&(member.status==='ativo'||member.status==='encerrado'))p.append(statementSection(d,c));
+  const functional=section('Meus dados funcionais');functional.append(append(el('div','','grid'),item('Colaborador',profile.name),item('Matrícula',profile.registration),item('Cargo',profile.cargo),item('Admissão',profile.admission),item('Unidade',profile.unit)));p.append(functional);
   if(member.status==='encerrado'){p.append(append(section('Histórico de vínculo'),el('p','Encerrado em '+fmt(member.ended_at)+'. Novas solicitações estão indisponíveis.')));p.append(corrections(d,c,false));return;}
   const cp=company.profile;
-  const info=section('Informações da empresa');append(info,append(el('div','','grid'),item('Unidade',cp.unit),item('Regras de jornada',cp.rules),item('Contatos do RH e da frota',cp.contacts),item('Comunicados',cp.notices),item('Documentos e orientações',cp.documents)));p.append(info);
+  const info=section('Informações da empresa');append(info,append(el('div','','grid'),item('Unidade',cp.unit),item('Regras de jornada',cp.rules),item('Contatos do RH',cp.contacts),item('Comunicados',cp.notices),item('Documentos e orientações',cp.documents)));p.append(info);
   if(member.role==='rh'){
     const edit=section('Gerenciar informações');edit.append(form(['unit','rules','contacts','notices','documents'].map((k,i)=>field(k,['Unidade','Regras de jornada','Contatos','Comunicados','Documentos e orientações'][i],{type:k==='unit'?'text':'textarea',max:k==='unit'?120:k==='contacts'?2000:4000,value:cp[k]??''})),'Salvar informações',b=>mutate(c,'profile',b,'Informações atualizadas.')));p.append(edit);
-    const invite=section('Convidar motorista');invite.append(el('p','O motorista encontra seu identificador nesta área. O convite será vinculado à conta informada.','muted'),form([field('uid','Identificador da conta',{max:128,required:true}),field('name','Nome do colaborador',{required:true}),field('registration','Matrícula',{max:50}),field('cargo','Cargo',{value:'Motorista carreteiro',max:100}),field('admission','Data de admissão',{type:'date'}),field('unit','Unidade'),field('vehicles','Veículos autorizados',{max:500})],'Enviar convite',b=>mutate(c,'invite',b,'Convite criado. O motorista deverá aceitá-lo.')));p.append(invite);
+    const invite=section('Convidar motorista');invite.append(el('p','O motorista encontra seu identificador nesta área. O convite será vinculado à conta informada.','muted'),form([field('uid','Identificador da conta',{max:128,required:true}),field('name','Nome do colaborador',{required:true}),field('registration','Matrícula',{max:50}),field('cargo','Cargo',{value:'Motorista carreteiro',max:100}),field('admission','Data de admissão',{type:'date'}),field('unit','Unidade')],'Enviar convite',b=>mutate(c,'invite',b,'Convite criado. O motorista deverá aceitá-lo.')));p.append(invite);
     const roster=section('Colaboradores');for(const m of d.members){const row=append(el('div','','item'),append(el('div','','row'),el('strong',m.profile.name||m.uid),badge(m.status)),el('p',m.profile.cargo+' · '+(m.profile.registration||'Sem matrícula'),'subtle'));if(m.role==='motorista'&&m.status!=='encerrado')row.append(button('Encerrar vínculo',ev=>{if(confirm('Encerrar o vínculo de '+m.profile.name+'?'))void busy(ev.currentTarget,()=>mutate(c,'end',{uid:m.uid},'Vínculo encerrado.'));},'danger'));roster.append(row);}p.append(roster);
     p.append(corrections(d,c,true));
     const logs=section('Histórico de ações');if(!d.audit.length)logs.append(el('p','Nenhuma ação registrada.','muted'));for(const a of d.audit)logs.append(append(el('div','','item'),el('strong',a.action.replaceAll('_',' ')),el('p',fmt(a.at)+' · '+a.actor_uid,'subtle')));p.append(logs);
   }else{
-    const request=section('Solicitar correção de ponto');request.append(el('p','A solicitação será analisada pelo RH. Ela não altera uma marcação oficial automaticamente.','muted'));
-    const f=form([field('kind','Tipo de solicitação',{options:{incluir:'Incluir ponto esquecido',corrigir:'Corrigir horário existente'},value:'incluir'}),field('event_type','Marcação',{options:kinds,value:'inicio_jornada'}),field('original_at','Horário original (se for correção)',{type:'datetime-local'}),field('requested_at','Horário solicitado',{type:'datetime-local',required:true}),field('reason','Justificativa',{type:'textarea',required:true,max:1000})],'Enviar solicitação',async b=>{if(b.kind==='corrigir'&&!b.original_at)throw Error('Informe o horário original.');b.original_at=b.original_at?new Date(b.original_at).toISOString():null;b.requested_at=new Date(b.requested_at).toISOString();await mutate(c,'corrections',b,'Solicitação registrada. Acompanhe pelo histórico.');});request.append(f);p.append(request,corrections(d,c,false));
+    p.append(correctionSection(c),corrections(d,c,false));
   }
 }
 function corrections(d,c,admin){
@@ -92,10 +99,14 @@ function corrections(d,c,admin){
   for(const r of d.corrections){
     const driver=d.members?.find(m=>m.uid===r.uid)?.profile.name;
     const row=append(el('div','','item'),append(el('div','','row'),el('strong',kinds[r.event_type]??r.event_type),badge(r.status)),el('p',(admin?(driver||r.uid)+' · ':'')+(r.kind==='incluir'?'Inclusão':'Correção'),'subtle'));
-    if(r.original_at)row.append(el('p','Original: '+fmt(r.original_at)));
-    append(row,el('p','Solicitado: '+fmt(r.requested_at)),el('p','Motivo: '+r.reason),el('p','Enviado em '+fmt(r.created_at),'subtle'));
+    if(r.original_at)row.append(el('p','Original: '+fmt(r.original_at)),el('p','ID original: '+(r.original_event_id??'Solicitação anterior à nova versão'),'receipt-id'));
+    append(row,el('p','Solicitado: '+(Number.isInteger(r.offset_minutes)?localTime(r.requested_at,r.offset_minutes):fmt(r.requested_at))),el('p','Motivo: '+r.reason),el('p','Enviado em '+fmt(r.created_at),'subtle'));
     if(r.review_note)row.append(el('p','Parecer: '+r.review_note),el('p','Analisado em '+fmt(r.reviewed_at),'subtle'));
-    if(admin&&r.status==='pendente'){row.append(form([field('decision','Decisão',{options:{aprovada:'Aprovar solicitação',recusada:'Recusar solicitação'},value:'aprovada'}),field('note','Parecer do RH',{type:'textarea',required:true,max:1000})],'Registrar decisão',b=>mutate(c,'corrections/'+r.id+'/review',b,'Decisão registrada; ponto oficial não alterado.')));}
+    if(admin&&r.status==='pendente'){
+      const legacy=!Number.isInteger(r.offset_minutes)||(r.kind==='corrigir'&&!r.original_event_id);
+      if(legacy)row.append(el('p','Solicitação antiga sem referência verificável. Solicite reenvio.','clock-warning'));
+      row.append(form([field('decision','Decisão',{options:legacy?{recusada:'Recusar e solicitar reenvio'}:{aprovada:'Aprovar solicitação',recusada:'Recusar solicitação'},value:legacy?'recusada':'aprovada'}),field('note','Parecer do RH',{type:'textarea',required:true,max:1000})],'Registrar decisão',b=>mutate(c,'corrections/'+r.id+'/review',b,b.decision==='aprovada'?'Ajuste aprovado no espelho técnico. Original preservado.':'Solicitação recusada.')));
+    }
     s.append(row);
   }return s;
 }
@@ -150,10 +161,11 @@ async function refreshPunchRows(view){
     const card=append(el('article','','punch-item'),append(el('div','','row'),el('strong',kinds[r.payload.event_type]??r.payload.event_type),el('span',label,'pill '+(confirmed?'':'pending'))),
       el('p',localTime(r.payload.captured_at,r.payload.offset_minutes),'punch-time'));
     if(view.admin)card.append(el('p',view.names.get(r.uid)||r.uid,'subtle'));
-    if(confirmed)append(card,el('p','Confirmação: '+r.receipt.receipt_id,'receipt-id'),el('p','Recebido: '+fmt(r.receipt.received_at),'subtle'),
+    if(confirmed)append(card,el('p','ID da marcação: '+r.event_id,'receipt-id'),el('p','Confirmação: '+r.receipt.receipt_id,'receipt-id'),el('p','Recebido: '+fmt(r.receipt.received_at),'subtle'),
       ...(r.receipt.clock_status==='revisar'?[el('p','Horário do dispositivo requer conferência do RH.','clock-warning')]:[]));
     else if(r.last_error)card.append(el('p',r.last_error,'subtle'));
     card.append(button(confirmed?'Baixar recibo técnico':'Baixar registro local',()=>downloadPunch(r,view.name),'quiet'));
+    if(confirmed&&!view.admin&&view.active)card.append(button('Solicitar ajuste',()=>prepareCorrection(r,view.company),'quiet'));
     view.history.append(card);
   }
   view.more.hidden=!view.cursor;
@@ -194,7 +206,7 @@ async function syncPunches(retryAll=false){
 function punchSection(d,c){
   const admin=d.member.role==='rh',active=d.member.status==='ativo',scope={uid:me.uid,companyId:c};
   const card=section(admin?'Marcações dos colaboradores':'Registro de ponto','punch-card');
-  const view={company:c,uid:me.uid,name:d.company.name,admin,names:new Map((d.members??[]).map(m=>[m.uid,m.profile.name||m.uid])),server:[],cursor:null,loading:false};
+  const view={company:c,uid:me.uid,name:d.company.name,admin,active,names:new Map((d.members??[]).map(m=>[m.uid,m.profile.name||m.uid])),server:[],cursor:null,loading:false};
   punchView=view;
   view.connection=el('span','Consultando armazenamento…','pill');
   view.storageError=el('p','Armazenamento local indisponível. Não confie em registros que ainda não foram salvos.','clock-warning');view.storageError.hidden=true;
@@ -229,6 +241,87 @@ function punchSection(d,c){
   view.more=button('Carregar anteriores',ev=>busy(ev.currentTarget,()=>loadPunchHistory(view,true)),'quiet');view.more.hidden=true;
   append(card,tools,view.historyNote,view.history,view.more,el('p','Ambiente de validação. Recibo técnico não é comprovante legal assinado.','note'));
   void refreshPunchRows(view);void loadPunchHistory(view);return card;
+}
+function correctionSection(c){
+  const card=section('Solicitar correção de ponto');
+  card.append(el('p','Aprovação do RH gera um ajuste no espelho técnico sem alterar a marcação original.','muted'));
+  const originalField=field('original_event_id','Identificador da marcação original',{max:36});
+  const originalNote=el('p','Use Solicitar ajuste no histórico de marcações confirmadas ou informe o ID.','subtle');
+  const f=form([field('kind','Tipo de solicitação',{options:{incluir:'Incluir ponto esquecido',corrigir:'Corrigir marcação existente'},value:'incluir'}),field('event_type','Marcação desejada',{options:kinds,value:'inicio_jornada'}),originalField,originalNote,field('requested_at','Horário solicitado',{type:'datetime-local',required:true}),field('reason','Justificativa',{type:'textarea',required:true,max:1000})],
+    'Enviar solicitação',async b=>{
+      const dt=new Date(b.requested_at);
+      if(!Number.isFinite(dt.getTime()))throw Error('Informe o horário solicitado.');
+      if(b.kind==='corrigir'&&!b.original_event_id)throw Error('Selecione a marcação original confirmada.');
+      await mutate(c,'corrections',{kind:b.kind,event_type:b.event_type,original_event_id:b.kind==='corrigir'?b.original_event_id:null,requested_at:dt.toISOString(),offset_minutes:-dt.getTimezoneOffset(),reason:b.reason},'Solicitação registrada. Acompanhe pelo histórico.');
+    });
+  const kind=f.elements.kind,original=f.elements.original_event_id;
+  const toggle=()=>{const correct=kind.value==='corrigir';originalField.hidden=!correct;originalNote.hidden=!correct;original.required=correct;original.disabled=!correct;};
+  kind.addEventListener('change',toggle);toggle();
+  correctionEditor={company:c,form:f,card,toggle,note:originalNote};
+  card.append(f);return card;
+}
+function prepareCorrection(row,c){
+  const e=correctionEditor;
+  if(!e||e.company!==c||selected!==c||row.uid!==me?.uid)return;
+  e.form.elements.kind.value='corrigir';e.toggle();
+  e.form.elements.original_event_id.value=row.event_id;
+  e.form.elements.event_type.value=row.payload.event_type;
+  const shifted=new Date(Date.parse(row.payload.captured_at)-new Date(row.payload.captured_at).getTimezoneOffset()*60000);
+  e.form.elements.requested_at.value=shifted.toISOString().slice(0,16);
+  e.note.textContent='Original preservado: '+localTime(row.payload.captured_at,row.payload.offset_minutes)+'. O horário solicitado usa o fuso do aparelho que está editando.';
+  e.card.scrollIntoView({block:'start',behavior:'smooth'});e.form.elements.reason.focus({preventScroll:true});
+}
+function localDate(date){return new Date(date.getTime()-date.getTimezoneOffset()*60000).toISOString().slice(0,10);}
+function statementSection(d,c){
+  const admin=d.member.role==='rh',card=section('Espelho de marcações','statement-card');
+  card.append(el('p','Consulte apenas pontos empresariais. Não inclui GPS, velocidade, cronômetros ou histórico pessoal.','muted'));
+  const members=(d.members??[]).filter(m=>m.role==='motorista'&&m.status!=='convidado');
+  if(admin&&!members.length){card.append(el('p','Nenhum colaborador com vínculo confirmado.','muted'));return card;}
+  const current=new Date(),first=new Date(current.getFullYear(),current.getMonth(),1);
+  const options=Object.fromEntries(members.map(m=>[m.uid,(m.profile.name||m.uid)+' · '+(m.profile.registration||'Sem matrícula')]));
+  const fields=[...(admin?[field('member','Colaborador',{options,value:members[0]?.uid,required:true})]:[]),field('from','Data inicial',{type:'date',value:localDate(first),required:true}),field('to','Data final',{type:'date',value:localDate(current),required:true})];
+  const output=el('div','','statement-result');
+  let result=null,revision=0;
+  const download=button('Baixar CSV',()=>{
+    if(!result||selected!==c||!card.isConnected)return;
+    const url=URL.createObjectURL(new Blob([makeStatementCsv(result,kinds)],{type:'text/csv;charset=utf-8'}));
+    const a=el('a');a.href=url;a.download='Espelho-tecnico-'+result.company.id+'-'+result.period.from+'-'+result.period.to+'.csv';document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),1000);
+  },'quiet');download.disabled=true;
+  const f=form(fields,'Consultar espelho',async b=>{
+    const requestedRevision=++revision;download.disabled=true;result=null;output.replaceChildren(el('p','Consultando…','muted'));
+    try{
+      const data=await api('/companies/'+encodeURIComponent(c)+'/statement?'+new URLSearchParams(b));
+      if(selected!==c||!card.isConnected||revision!==requestedRevision)return;
+      result=data;drawStatement(output,data);download.disabled=false;
+    }catch(e){if(revision===requestedRevision)output.replaceChildren(el('p',e.message||'Consulta indisponível.','clock-warning'));throw e;}
+  });
+  f.addEventListener('change',()=>{revision++;result=null;download.disabled=true;output.replaceChildren();});
+  append(card,f,download,output,el('p','Espelho técnico de homologação; não calcula folha ou direitos trabalhistas e não constitui documento oficial assinado.','note'));
+  return card;
+}
+function drawStatement(output,data){
+  output.replaceChildren();
+  const totals=append(el('div','','grid'),item('Marcações originais',String(data.originals.length)),item('Marcações no espelho',String(data.effective.length)),item('Ajustes aprovados relacionados',String(data.adjustments.length)));
+  append(output,el('h3',data.worker.name||data.worker.uid),el('p','Período: '+data.period.from+' a '+data.period.to,'subtle'),totals);
+  const effective=el('section','','statement-group');effective.append(el('h3','Marcações consideradas'));
+  let day='';
+  for(const r of data.effective){
+    if(r.local_day!==day){day=r.local_day;effective.append(el('h4',day.split('-').reverse().join('/'),'statement-day'));}
+    const entry=append(el('div','','item'),append(el('div','','row'),el('strong',kinds[r.event_type]??r.event_type),el('span',r.source==='ajuste'?'Ajuste aprovado':'Original','pill')),el('p',localTime(r.at,r.offset_minutes)));
+    if(r.clock_status==='revisar')entry.append(el('p','Horário a revisar','clock-warning'));
+    effective.append(entry);
+  }
+  if(!data.effective.length)effective.append(el('p','Nenhuma marcação considerada no intervalo.','muted'));
+  output.append(effective);
+  const originals=el('details','','statement-group');originals.append(el('summary','Registros originais ('+data.originals.length+')'));
+  for(const r of data.originals)append(originals,append(el('div','','item'),el('strong',kinds[r.event_type]??r.event_type),el('p',localTime(r.captured_at,r.offset_minutes)),el('p',r.adjustment_id?'Original preservado; substituído no espelho':'Original vigente','subtle'),el('p','ID '+r.event_id,'receipt-id')));
+  const adjustments=el('details','','statement-group');adjustments.append(el('summary','Ajustes aprovados relacionados ('+data.adjustments.length+')'));
+  for(const r of data.adjustments){
+    const detail=append(el('div','','item'),el('strong',kinds[r.event_type]??r.event_type),el('p','Considerado: '+localTime(r.effective_at,r.offset_minutes)));
+    if(r.original_at)detail.append(el('p','Original: '+(kinds[r.original_type]??r.original_type)+' · '+localTime(r.original_at,r.original_offset_minutes)),el('p','ID original: '+r.original_event_id,'receipt-id'));
+    append(detail,el('p','Justificativa: '+r.reason),el('p','Parecer: '+r.review_note),el('p','Aprovação: '+fmt(r.approved_at)+' · '+r.reviewed_by,'subtle'));adjustments.append(detail);
+  }
+  output.append(originals,adjustments);
 }
 // Load configuration online; no credentials or user data are cached by the service worker.
 async function loadConfig(){try{config=await fetch('/api/config',{signal:AbortSignal.timeout(10000)}).then(r=>r.json());if(!config.apiKey)throw Error();$('login').querySelector('button').disabled=false;}catch{status('Sem conexão para entrar. As marcações já salvas serão preservadas; reconecte para acessar sua conta.',true);$('login').querySelector('button').disabled=true;}}
