@@ -39,6 +39,7 @@ export function createApp({store,verify,config}){
       if(method==='GET'&&!action)return json(res,200,store.detail(c,u.uid));
       if(method==='GET'&&action==='punches')return json(res,200,store.listPunches(c,u.uid,url.searchParams.get('cursor')));
       if(method==='GET'&&action==='alerts')return json(res,200,store.pointAlerts(c,u.uid,{resolved:url.searchParams.get('resolved')==='1'}));
+      if(method==='GET'&&action==='calendar')return json(res,200,store.calendar(c,u.uid,{month:url.searchParams.get('month'),memberId:url.searchParams.get('member')}));
       if(method==='GET'&&action==='statement')return json(res,200,store.statement(c,u.uid,{from:url.searchParams.get('from'),to:url.searchParams.get('to'),memberId:url.searchParams.get('member')}));
       if(method!=='POST')return json(res,405,{error:'Método indisponível.'});
       const b=await body(req);
@@ -47,6 +48,7 @@ export function createApp({store,verify,config}){
       else if(action==='invite')result=store.invite(c,u.uid,b);
       else if(action==='end')result=store.end(c,u.uid,b.uid);
       else if(action==='profile')result=store.updateCompany(c,u.uid,b);
+      else if(action==='calendar/day-off')result=store.updateDayOff(c,u.uid,b);
       else if(action==='punches')result=store.recordPunch(c,u.uid,b);
       else if(/^alerts\/[a-f0-9-]{36}\/read$/.test(action))result=store.readPointAlert(c,u.uid,action.split('/')[1]);
       else if(action==='corrections')result=store.requestCorrection(c,u.uid,b);

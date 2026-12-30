@@ -10,9 +10,9 @@ const kinds={inicio_jornada:'Início de jornada',inicio_refeicao:'Início de ref
 const fmt=s=>s?new Date(s).toLocaleString('pt-BR'):'—';
 let token='',me=null,selected='',epoch=0,config;
 const queue=createIndexedQueue();
-let syncing=false,punchView=null,captureBusy=false,correctionEditor=null,alertView=null,reminderView=null,reminderBusy=false;
+let syncing=false,punchView=null,captureBusy=false,correctionEditor=null,alertView=null,reminderView=null,reminderBusy=false,calendarView=null;
 function status(message='',error=false){$('status').hidden=!message;$('status').textContent=message;$('status').classList.toggle('error',error);}
-function logout(message=''){alertView=null;reminderView=null;epoch++;token='';me=null;selected='';punchView=null;correctionEditor=null;$('brandName').textContent='Jornada na Estrada';$('brandCaption').textContent='Registro de ponto';$('dashboard').hidden=true;$('logout').hidden=true;$('loginPanel').hidden=false;$('companyPanel').replaceChildren();$('companies').replaceChildren();$('login').reset();status(message);}
+function logout(message=''){alertView=null;reminderView=null;calendarView=null;epoch++;token='';me=null;selected='';punchView=null;correctionEditor=null;$('brandName').textContent='Jornada na Estrada';$('brandCaption').textContent='Registro de ponto';$('dashboard').hidden=true;$('logout').hidden=true;$('loginPanel').hidden=false;$('companyPanel').replaceChildren();$('companies').replaceChildren();$('login').reset();status(message);}
 async function api(path,body){
   const sessionEpoch=epoch;
   const response=await fetch('/api'+path,{method:body===undefined?'GET':'POST',headers:{Authorization:'Bearer '+token,...(body===undefined?{}:{'Content-Type':'application/json'})},body:body===undefined?undefined:JSON.stringify(body),signal:AbortSignal.timeout(15000)});
@@ -59,7 +59,7 @@ function form(fields,label,action){
   f.addEventListener('submit',ev=>{ev.preventDefault();void busy(b,async()=>{await action(Object.fromEntries(new FormData(f)));});});return f;
 }
 async function load(){
-  const c=selected,p=$('companyPanel');alertView=null;reminderView=null;
+  const c=selected,p=$('companyPanel');alertView=null;reminderView=null;calendarView=null;
   if(!c){p.replaceChildren();punchView=null;correctionEditor=null;$('dashboardTitle').textContent='Minha Empresa';$('brandName').textContent='Jornada na Estrada';$('brandCaption').textContent='Registro de ponto';$('identity').hidden=false;return;}
   if(punchView?.company!==c){p.replaceChildren();punchView=null;}
   const d=await api('/companies/'+encodeURIComponent(c));if(c!==selected)return;p.replaceChildren();punchView=null;render(d,c,p);
@@ -78,8 +78,9 @@ function render(d,c,p){
   if(member.status==='convidado'){
     const card=section('Confirme seu vínculo');append(card,el('p','Você recebeu um convite desta empresa. Revise seus dados antes de confirmar.'),item('Colaborador',profile.name),item('Matrícula',profile.registration),button('Aceitar vínculo',ev=>{if(confirm('Confirmar seu vínculo com '+company.name+'?'))void busy(ev.currentTarget,()=>mutate(c,'accept',{},'Vínculo confirmado.'));},'primary'));p.append(card);return;
   }
-  if(admin&&member.status==='ativo')p.append(alertSection(c),statementSection(d,c));
+  if(admin&&member.status==='ativo')p.append(calendarSection(d,c),alertSection(c),statementSection(d,c));
   if(member.status==='ativo'||(member.status==='encerrado'&&member.role==='motorista'))p.append(punchSection(d,c));
+  if(!admin&&(member.status==='ativo'||member.status==='encerrado'))p.append(calendarSection(d,c));
   if(!admin&&member.status==='ativo')p.append(reminderSection(c));
   if(!admin&&(member.status==='ativo'||member.status==='encerrado'))p.append(statementSection(d,c));
   const functional=section('Meus dados funcionais');functional.append(append(el('div','','grid'),item('Colaborador',profile.name),item('Matrícula',profile.registration),item('Cargo',profile.cargo),item('Admissão',profile.admission),item('Unidade',profile.unit)));p.append(functional);
@@ -289,14 +290,14 @@ async function loadPunchHistory(view,more=false){
 }
 async function syncPunches(retryAll=false){
   if(syncing||!me||!navigator.onLine)return;
-  syncing=true;const current=me.uid,e=epoch;
+  syncing=true;const current=me.uid,e=epoch;let attemptedCalendarUpdate=false;
   try{
     await flushQueue({queue,uid:current,retryAll,shouldContinue:()=>epoch===e&&me?.uid===current&&navigator.onLine,
       send:(c,p)=>api('/companies/'+encodeURIComponent(c)+'/punches',p),
-      onChange:()=>{if(punchView)void refreshPunchRows(punchView);}
+      onChange:row=>{if(row.company_id===selected)attemptedCalendarUpdate=true;if(punchView)void refreshPunchRows(punchView);}
     });
   }catch{if(epoch===e)status('Não foi possível processar a fila local. Verifique o armazenamento do aparelho.',true);}
-  finally{syncing=false;if(epoch===e&&punchView){await refreshPunchRows(punchView);}}
+  finally{syncing=false;if(epoch===e&&punchView){await refreshPunchRows(punchView);if(attemptedCalendarUpdate)void calendarView?.refresh();}}
 }
 function punchSection(d,c){
   const admin=d.member.role==='rh',active=d.member.status==='ativo',scope={uid:me.uid,companyId:c};
@@ -367,6 +368,133 @@ function prepareCorrection(row,c){
   e.card.scrollIntoView({block:'start',behavior:'smooth'});e.form.elements.reason.focus({preventScroll:true});
 }
 function localDate(date){return new Date(date.getTime()-date.getTimezoneOffset()*60000).toISOString().slice(0,10);}
+const calendarLabels={trabalhado:'Trabalhado',folga:'Folga confirmada',pendente:'Folga solicitada',conflito:'Divergência',sem_registro:'Sem registro'};
+const offLabels={pendente:'Aguardando RH',confirmada:'Confirmada',recusada:'Recusada',cancelada:'Cancelada'};
+function calendarSection(d,c){
+  const admin=d.member.role==='rh',card=section('Calendário de jornada','calendar-card');
+  const workers=(d.members??[]).filter(m=>m.role==='motorista'&&m.status!=='convidado');
+  if(admin&&!workers.length){card.append(el('p','Nenhum colaborador com vínculo confirmado.','muted'));return card;}
+  const memberLabel=admin?field('member','Colaborador',{options:Object.fromEntries(workers.map(m=>[m.uid,(m.profile.name||m.uid)+' · '+(m.profile.registration||'Sem matrícula')])),value:workers[0].uid,required:true}):null;
+  const memberSelect=memberLabel?.querySelector('select');
+  const today=localDate(new Date()),monthInput=el('input');monthInput.type='month';monthInput.value=today.slice(0,7);monthInput.min='1900-01';monthInput.max='2199-12';monthInput.setAttribute('aria-label','Mês do calendário');
+  const monthName=el('h3','','calendar-month-name'), summary=el('div','','calendar-totals'), grid=el('div','','calendar-grid'), detail=el('div','','calendar-detail'), pendingList=el('div','','calendar-pending');
+  const statusLine=el('p','','subtle');
+  let revision=0,data=null,selectedDay=today,loading=false,writing=false,month=today.slice(0,7);
+  const legend=el('div','','calendar-legend');
+  for(const [key,label] of [['trabalhado','Trabalhado'],['folga','Folga'],['pendente','Solicitada'],['conflito','Divergência'],['sem_registro','Sem registro']])
+    legend.append(append(el('span','','calendar-legend-item'),el('i','','calendar-dot cal-'+key),el('span',label)));
+  const prev=button('‹',()=>changeMonth(-1),'quiet calendar-nav'),next=button('›',()=>changeMonth(1),'quiet calendar-nav');
+  prev.setAttribute('aria-label','Mês anterior');next.setAttribute('aria-label','Próximo mês');
+  const refreshButton=button('Atualizar',()=>void loadCalendar(),'quiet');
+  function changeMonth(delta){
+    const [y,m]=month.split('-').map(Number),date=new Date(Date.UTC(y,m-1+delta,1)),value=date.toISOString().slice(0,7);
+    if(value<'1900-01'||value>'2199-12')return;
+    month=value;monthInput.value=value;selectedDay='';void loadCalendar();
+  }
+  function current(){return card.isConnected&&selected===c&&me?.uid===d.member.uid;}
+  function titleMonth(){
+    const date=new Date(month+'-01T00:00:00Z'),name=new Intl.DateTimeFormat('pt-BR',{month:'long',year:'numeric',timeZone:'UTC'}).format(date);
+    monthName.textContent=name.charAt(0).toUpperCase()+name.slice(1);
+    prev.disabled=month==='1900-01';next.disabled=month==='2199-12';
+  }
+  function stateDay(day){return day.status==='folga'&&day.day>today?'Folga programada':calendarLabels[day.status];}
+  async function loadCalendar(){
+    const r=++revision;
+    const requestedMonth=month,target=memberSelect?.value;
+    loading=true;data=null;grid.replaceChildren();summary.replaceChildren();detail.replaceChildren();pendingList.replaceChildren();
+    titleMonth();statusLine.textContent='Consultando calendário…';
+    try{
+      const params=new URLSearchParams({month:requestedMonth,...(target?{member:target}:{})});
+      const result=await api('/companies/'+encodeURIComponent(c)+'/calendar?'+params);
+      if(!current()||r!==revision)return;
+      data=result;
+      if(!result.days.some(x=>x.day===selectedDay))selectedDay=result.days[0]?.day;
+      drawCalendar();statusLine.textContent='Dados do servidor atualizados.';
+    }catch(e){if(current()&&r===revision)statusLine.textContent=e.message||'Calendário indisponível.';}
+    finally{if(r===revision)loading=false;}
+  }
+  function drawCalendar(){
+    if(!data)return;
+    const {totals}=data,scheduled=data.days.filter(day=>day.status==='folga'&&day.day>today).length;
+    summary.replaceChildren(
+      append(el('div','','calendar-total'),el('strong',String(totals.worked),'calendar-total-worked'),el('span','Dias trabalhados')),
+      append(el('div','','calendar-total'),el('strong',String(totals.off),'calendar-total-off'),el('span','Folgas confirmadas'),...(scheduled?[el('small',scheduled+' programada(s)')]:[])));
+    grid.replaceChildren();
+    for(const w of ['Seg','Ter','Qua','Qui','Sex','Sáb','Dom'])grid.append(el('span',w,'calendar-weekday'));
+    const weekday=(new Date(data.period.from+'T00:00:00Z').getUTCDay()+6)%7;
+    for(let i=0;i<weekday;i++)grid.append(el('div','','calendar-empty'));
+    for(const day of data.days){
+      const classes=['calendar-day','cal-'+day.status,day.day===today?'calendar-today':'',day.day===selectedDay?'calendar-selected':''].filter(Boolean).join(' ');
+      const b=button('',()=>{selectedDay=day.day;for(const x of grid.querySelectorAll('.calendar-day')){const active=x.dataset.date===selectedDay;x.classList.toggle('calendar-selected',active);x.setAttribute('aria-pressed',String(active));}drawDay();},classes);
+      b.dataset.date=day.day;b.setAttribute('aria-pressed',String(day.day===selectedDay));
+      b.setAttribute('aria-label',day.day.split('-').reverse().join('/')+': '+stateDay(day)+(day.alert_count||day.points.some(p=>p.clock_status==='revisar')?' · ponto a conferir':''));
+      b.title=stateDay(day);b.append(el('span',String(Number(day.day.slice(-2))),'calendar-number'));
+      if(day.alert_count||day.points.some(p=>p.clock_status==='revisar'))b.append(el('span','!','calendar-alert-mark'));
+      else if(day.off?.status==='pendente'&&day.status==='trabalhado')b.append(el('span','•','calendar-alert-mark'));
+      grid.append(b);
+    }
+    pendingList.replaceChildren();
+    if(admin&&data.pending_count){
+      const list=el('details','','statement-group');list.append(el('summary','Folgas aguardando decisão neste mês ('+data.pending_count+')'));
+      for(const p of data.pending)list.append(button(p.name+' · '+p.day.split('-').reverse().join('/'),()=>{if(![...memberSelect.options].some(o=>o.value===p.uid)){status('Colaborador fora da lista atual. Atualize o painel.',true);return;}memberSelect.value=p.uid;selectedDay=p.day;void loadCalendar();},'quiet calendar-request'));
+      if(data.pending_count>data.pending.length)list.append(el('p','Exibindo até 100 solicitações.','note'));
+      pendingList.append(list);
+    }
+    drawDay();
+  }
+  async function changeOff(day,action,note){
+    if(writing||loading||!current()||!data)return;
+    const r=revision,member=data.worker.uid;
+    writing=true;
+    try{
+      await api('/companies/'+encodeURIComponent(c)+'/calendar/day-off',{member_id:member,day:day.day,action,note,version:day.off?.version??0});
+      if(current()&&r===revision){await loadCalendar();status('Calendário atualizado.');}
+    }catch(e){
+      if(current()&&r===revision){if(e.status===409)await loadCalendar();status(e.message,true);}
+    }finally{writing=false;}
+  }
+  function drawDay(){
+    detail.replaceChildren();
+    const day=data?.days.find(x=>x.day===selectedDay);if(!day)return;
+    append(detail,append(el('div','','row'),el('h3',day.day.split('-').reverse().join('/')),el('span',stateDay(day),'calendar-state cal-'+day.status)));
+    if(day.status==='conflito')detail.append(el('p','Existem pontos neste dia e uma folga confirmada. Os pontos continuam preservados; o RH deve conferir.','clock-warning'));
+    if(day.alert_count||day.points.some(p=>p.clock_status==='revisar'))detail.append(el('p','Há marcações a conferir. Consulte o espelho e as pendências de ponto.','clock-warning'));
+    if(day.points.length){
+      for(const p of day.points)detail.append(append(el('div','','calendar-point'),el('strong',kinds[p.event_type]??p.event_type),el('span',localTime(p.at,p.offset_minutes)+(p.source==='ajuste'?' · Ajuste aprovado':''),'subtle')));
+    }else detail.append(el('p','Nenhuma marcação confirmada neste dia.','muted'));
+    if(day.off){
+      detail.append(el('p','Folga: '+offLabels[day.off.status],'subtle'));
+      if(day.off.request_note)detail.append(el('p',day.off.request_note,'subtle'));
+      if(day.off.decision_note)detail.append(el('p','Parecer: '+day.off.decision_note,'subtle'));
+    }
+    if(data.worker.status!=='ativo')return;
+    const previous=day.off?.status,actions=[];
+    if(admin){
+      if(previous!=='confirmada')actions.push(['confirmar','Confirmar folga','primary']);
+      if(previous==='pendente')actions.push(['recusar','Recusar solicitação','quiet']);
+      if(['pendente','confirmada'].includes(previous))actions.push(['cancelar','Cancelar registro de folga','danger']);
+    }else{
+      if(!previous||['recusada','cancelada'].includes(previous))actions.push(['solicitar','Solicitar folga','primary']);
+      if(previous==='pendente')actions.push(['cancelar','Cancelar solicitação','quiet']);
+    }
+    if(!actions.length)return;
+    const noteLabel=field('note','Observação (opcional)',{type:'textarea',max:500}),note=noteLabel.querySelector('textarea');
+    const row=el('div','','actions');
+    for(const [action,label,cls] of actions)row.append(button(label,ev=>busy(ev.currentTarget,async()=>{
+      if(action==='confirmar'&&day.points.length&&!confirm('Existem marcações neste dia. Confirmar a folga manterá uma divergência visível. Continuar?'))return;
+      if(action==='cancelar'&&!confirm('Cancelar esta folga ou solicitação?'))return;
+      await changeOff(day,action,note.value);
+    }),cls));
+    append(detail,noteLabel,row);
+  }
+  monthInput.addEventListener('change',()=>{const value=monthInput.value;if(!/^\d{4}-\d{2}$/.test(value)||value<'1900-01'||value>'2199-12'||Number(value.slice(-2))<1||Number(value.slice(-2))>12){monthInput.value=month;return;}month=value;selectedDay='';void loadCalendar();});
+  memberSelect?.addEventListener('change',()=>{void loadCalendar();});
+  if(memberLabel)card.append(memberLabel);
+  append(card,append(el('div','','calendar-toolbar'),prev,monthName,next),append(el('div','','calendar-picker'),monthInput,refreshButton),summary,grid,legend,pendingList,statusLine,detail,
+    el('p','Dias trabalhados = datas com ponto empresarial confirmado ou ajuste aprovado. Folgas confirmadas em azul; divergências com pontos contam como dia com marcação, não como folga. Dias sem registros não são considerados faltas ou folgas automaticamente. Marcações ainda não sincronizadas não entram na contagem.','note'));
+  calendarView={refresh:()=>{if(current()&&!loading&&!writing&&!detail.querySelector('textarea')?.value.trim())return loadCalendar();}};
+  void loadCalendar();return card;
+}
 function statementSection(d,c){
   const admin=d.member.role==='rh',card=section('Espelho de marcações','statement-card');
   card.append(el('p','Consulte apenas pontos empresariais. Não inclui GPS, velocidade, cronômetros ou histórico pessoal.','muted'));
@@ -422,7 +550,7 @@ function drawStatement(output,data){
 async function loadConfig(){try{config=await fetch('/api/config',{signal:AbortSignal.timeout(10000)}).then(r=>r.json());if(!config.apiKey)throw Error();$('login').querySelector('button').disabled=false;}catch{status('Sem conexão para entrar. As marcações já salvas serão preservadas; reconecte para acessar sua conta.',true);$('login').querySelector('button').disabled=true;}}
 await loadConfig();
 if('serviceWorker' in navigator)navigator.serviceWorker.register('/sw.js').catch(()=>{});
-window.addEventListener('online',()=>{if(!me)void loadConfig();else {void syncPunches();if(punchView)void loadPunchHistory(punchView);}});
+window.addEventListener('online',()=>{if(!me)void loadConfig();else {void syncPunches();if(punchView)void loadPunchHistory(punchView);void calendarView?.refresh();}});
 window.addEventListener('offline',()=>{if(punchView)void refreshPunchRows(punchView);});
 document.addEventListener('visibilitychange',()=>{if(!document.hidden&&me){void syncPunches();if(punchView)void loadPunchHistory(punchView);}});
 setInterval(()=>{if(me&&navigator.onLine)void syncPunches();},30000);

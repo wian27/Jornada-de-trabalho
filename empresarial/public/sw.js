@@ -1,5 +1,5 @@
 // Cache only static application resources, never authentication, company data or API results.
-const CACHE='jornada-empresarial-shell-v4';
+const CACHE='jornada-empresarial-shell-v5';
 const SHELL=['/','/app.js','/style.css','/punch-queue.js','/statement-export.js','/reminders.js'];
 self.addEventListener('install',event=>event.waitUntil(caches.open(CACHE).then(cache=>cache.addAll(SHELL))));
 self.addEventListener('activate',event=>event.waitUntil(caches.keys().then(keys=>Promise.all(keys.filter(key=>key.startsWith('jornada-empresarial-shell-')&&key!==CACHE).map(key=>caches.delete(key)))).then(()=>self.clients.claim())));

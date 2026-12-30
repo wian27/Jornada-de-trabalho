@@ -1,6 +1,7 @@
 import { DatabaseSync } from 'node:sqlite';
 import { randomUUID, createHash } from 'node:crypto';
 import { analyzePointAlerts } from './point-alerts.mjs';
+import { validDay,monthPeriod,summarizeCalendar } from './calendar.mjs';
 
 export class AppError extends Error {
   constructor(status, message) { super(message); this.status = status; }
@@ -135,6 +136,17 @@ export function createStore(filename) {
       alert_id TEXT NOT NULL REFERENCES point_alerts(id), rh_uid TEXT NOT NULL,
       read_at TEXT NOT NULL, PRIMARY KEY(alert_id,rh_uid)
     );
+    CREATE TABLE IF NOT EXISTS calendar_days_off (
+      company_id TEXT NOT NULL, uid TEXT NOT NULL, day TEXT NOT NULL,
+      status TEXT NOT NULL CHECK(status IN ('pendente','confirmada','recusada','cancelada')),
+      request_note TEXT NOT NULL, decision_note TEXT NOT NULL,
+      requested_by TEXT NOT NULL, updated_by TEXT NOT NULL,
+      created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
+      version INTEGER NOT NULL CHECK(version>=1),
+      PRIMARY KEY(company_id,uid,day),
+      FOREIGN KEY(company_id,uid) REFERENCES members(company_id,uid)
+    );
+    CREATE INDEX IF NOT EXISTS calendar_off_company_day ON calendar_days_off(company_id,day,status);
     CREATE INDEX IF NOT EXISTS point_alerts_company ON point_alerts(company_id,resolved_at,created_at);
     CREATE INDEX IF NOT EXISTS members_uid ON members(uid);
     CREATE INDEX IF NOT EXISTS corrections_company ON corrections(company_id,created_at);
@@ -198,8 +210,79 @@ export function createStore(filename) {
     }
     return skipped;
   }
+  function calendarAccess(c,u,target,write=false){
+    const actor=member(c,u,write);
+    if(actor.status==='convidado'||(actor.role==='rh'&&actor.status!=='ativo'))fail(403,'Calendário indisponível.');
+    const admin=actor.role==='rh';
+    if(!admin&&target&&target!==u)fail(403,'Somente seu próprio calendário está disponível.');
+    const worker=member(c,admin?uid(target??''):u,false,'motorista');
+    if(worker.status==='convidado'||(write&&worker.status!=='ativo'))fail(403,'Vínculo não ativo.');
+    return {admin,worker};
+  }
+  function calendarMarks(c,u,period){
+    const pd="strftime('%Y-%m-%d',p.captured_at,printf('%+d minutes',p.offset_minutes))";
+    const ad="strftime('%Y-%m-%d',a.effective_at,printf('%+d minutes',a.offset_minutes))";
+    const marks=all(`SELECT p.event_id AS id,p.event_type,p.captured_at AS at,p.offset_minutes,${pd} AS local_day,'original' AS source,p.clock_status
+      FROM punches p WHERE p.company_id=? AND p.uid=? AND ${pd} BETWEEN ? AND ?
+      AND NOT EXISTS (SELECT 1 FROM punch_adjustments a WHERE a.company_id=p.company_id AND a.uid=p.uid AND a.original_event_id=p.event_id)
+      UNION ALL
+      SELECT a.id,a.event_type,a.effective_at,a.offset_minutes,${ad},'ajuste',NULL
+      FROM punch_adjustments a WHERE a.company_id=? AND a.uid=? AND ${ad} BETWEEN ? AND ?
+      ORDER BY at,id LIMIT 5001`,c,u,period.from,period.to,c,u,period.from,period.to);
+    if(marks.length>5000)fail(413,'Volume de marcações acima do limite mensal.');
+    return marks;
+  }
   return {
     close: () => db.close(), provision,
+    calendar(c,u,{month,memberId}={}){
+      return tx(()=>{
+        const {admin,worker}=calendarAccess(c,u,memberId);
+        let period;try{period=monthPeriod(month);}catch{fail(400,'Informe um mês válido.');}
+        const target=worker.uid;
+        const marks=calendarMarks(c,target,period);
+        const offs=all('SELECT * FROM calendar_days_off WHERE company_id=? AND uid=? AND day BETWEEN ? AND ? ORDER BY day',c,target,period.from,period.to);
+        const alerts=all('SELECT local_day FROM point_alerts WHERE company_id=? AND uid=? AND resolved_at IS NULL AND local_day BETWEEN ? AND ?',c,target,period.from,period.to);
+        const data=summarizeCalendar(period,marks,offs,alerts);
+        const pending=admin?all(`SELECT o.uid,o.day,o.version,m.profile FROM calendar_days_off o JOIN members m
+          ON m.company_id=o.company_id AND m.uid=o.uid WHERE o.company_id=? AND o.status='pendente'
+          AND o.day BETWEEN ? AND ? AND m.status='ativo' ORDER BY o.day,o.uid LIMIT 101`,c,period.from,period.to):[];
+        const pending_count=admin?get(`SELECT COUNT(*) AS total FROM calendar_days_off o JOIN members m
+          ON m.company_id=o.company_id AND m.uid=o.uid WHERE o.company_id=? AND o.status='pendente'
+          AND o.day BETWEEN ? AND ? AND m.status='ativo'`,c,period.from,period.to).total:0;
+        return {period,worker:{uid:target,name:worker.profile.name,status:worker.status},...data,pending_count,pending:pending.slice(0,100).map(({profile,...p})=>({...p,name:JSON.parse(profile).name}))};
+      });
+    },
+    updateDayOff(c,u,body){
+      return tx(()=>{
+        onlyFields(body,['member_id','day','action','note','version']);
+        const {admin,worker}=calendarAccess(c,u,body.member_id,true);
+        const target=worker.uid,day=body.day,action=body.action;
+        if(!validDay(day))fail(400,'Informe uma data válida.');
+        if(!Number.isInteger(body.version)||body.version<0)fail(400,'Versão do registro inválida.');
+        const note=text(body.note??'','Observação',500);
+        const old=get('SELECT * FROM calendar_days_off WHERE company_id=? AND uid=? AND day=?',c,target,day);
+        if((old?.version??0)!==body.version)fail(409,'O dia foi atualizado. Consulte novamente o calendário.');
+        const previous=old?.status;
+        let status;
+        if(admin){
+          if(action==='confirmar'&&previous!=='confirmada')status='confirmada';
+          else if(action==='recusar'&&previous==='pendente')status='recusada';
+          else if(action==='cancelar'&&['pendente','confirmada'].includes(previous))status='cancelada';
+          else fail(409,'Ação indisponível neste estado.');
+        }else{
+          if(action==='solicitar'&&(!old||['recusada','cancelada'].includes(previous)))status='pendente';
+          else if(action==='cancelar'&&previous==='pendente'&&old.requested_by===u)status='cancelada';
+          else fail(403,'A confirmação ou alteração de folga aprovada cabe ao RH.');
+        }
+        const timestamp=now(),newRequest=action==='solicitar'||(action==='confirmar'&&previous!=='pendente');
+        const row={company_id:c,uid:target,day,status,request_note:newRequest?(admin?'':note):(old?.request_note??''),decision_note:admin?note:'',requested_by:newRequest?u:old.requested_by,updated_by:u,created_at:newRequest?timestamp:old.created_at,updated_at:timestamp,version:body.version+1};
+        run(`INSERT INTO calendar_days_off VALUES (?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(company_id,uid,day)
+          DO UPDATE SET status=excluded.status,request_note=excluded.request_note,decision_note=excluded.decision_note,requested_by=excluded.requested_by,updated_by=excluded.updated_by,created_at=excluded.created_at,updated_at=excluded.updated_at,version=excluded.version`,
+          c,target,day,row.status,row.request_note,row.decision_note,row.requested_by,row.updated_by,row.created_at,row.updated_at,row.version);
+        audit(c,u,'folga_'+status,target,{day,previous:old??null,current:row,note});
+        return row;
+      });
+    },
     scanAllAlerts(nowMs=Date.now()){
       for(const c of all('SELECT id FROM companies'))tx(()=>scanCompanyAlerts(c.id,nowMs));
     },
