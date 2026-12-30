@@ -5,7 +5,7 @@ import { fileURLToPath } from 'node:url';
 import { AppError, createStore, code } from './store.mjs';
 import { firebaseVerifier } from './auth.mjs';
 const root=dirname(fileURLToPath(import.meta.url));
-const assets={'/':['index.html','text/html; charset=utf-8'],'/app.js':['app.js','text/javascript; charset=utf-8'],'/style.css':['style.css','text/css; charset=utf-8']};
+const assets={'/':['index.html','text/html; charset=utf-8'],'/app.js':['app.js','text/javascript; charset=utf-8'],'/style.css':['style.css','text/css; charset=utf-8'],'/punch-queue.js':['punch-queue.js','text/javascript; charset=utf-8'],'/sw.js':['sw.js','text/javascript; charset=utf-8']};
 export function readConfig(){
   let c={};try{c=JSON.parse(readFileSync(resolve(root,'../dist/versao/config.json'),'utf8'));}catch{}
   return {firebaseApiKey:process.env.FIREBASE_API_KEY||c.firebaseApiKey,firebaseProjectId:process.env.FIREBASE_PROJECT_ID||c.firebaseProjectId};
@@ -20,10 +20,10 @@ async function body(req){
 }
 export function createApp({store,verify,config}){
   return createServer(async(req,res)=>{
-    res.setHeader('Content-Security-Policy',"default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self' https://identitytoolkit.googleapis.com; img-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'");
+    res.setHeader('Content-Security-Policy',"default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self' https://identitytoolkit.googleapis.com; img-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'; worker-src 'self'");
     res.setHeader('X-Content-Type-Options','nosniff');res.setHeader('Referrer-Policy','no-referrer');res.setHeader('X-Frame-Options','DENY');
     try{
-      const path=new URL(req.url,'http://localhost').pathname, method=req.method;
+      const url=new URL(req.url,'http://localhost'),path=url.pathname,method=req.method;
       if(method==='GET'&&assets[path]){
         const [file,type]=assets[path];res.writeHead(200,{'Content-Type':type,'Cache-Control':'no-store'});return res.end(readFileSync(resolve(root,'public',file)));
       }
@@ -37,6 +37,7 @@ export function createApp({store,verify,config}){
       if(!p)return json(res,404,{error:'Operação não encontrada.'});
       const c=code(p[1]),action=p[2]??'';
       if(method==='GET'&&!action)return json(res,200,store.detail(c,u.uid));
+      if(method==='GET'&&action==='punches')return json(res,200,store.listPunches(c,u.uid,url.searchParams.get('cursor')));
       if(method!=='POST')return json(res,405,{error:'Método indisponível.'});
       const b=await body(req);
       let result;
@@ -44,6 +45,7 @@ export function createApp({store,verify,config}){
       else if(action==='invite')result=store.invite(c,u.uid,b);
       else if(action==='end')result=store.end(c,u.uid,b.uid);
       else if(action==='profile')result=store.updateCompany(c,u.uid,b);
+      else if(action==='punches')result=store.recordPunch(c,u.uid,b);
       else if(action==='corrections')result=store.requestCorrection(c,u.uid,b);
       else if(/^corrections\/[a-f0-9-]{36}\/review$/.test(action))result=store.review(c,u.uid,action.split('/')[1],b);
       else return json(res,404,{error:'Operação não encontrada.'});

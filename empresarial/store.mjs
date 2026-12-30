@@ -1,5 +1,5 @@
 import { DatabaseSync } from 'node:sqlite';
-import { randomUUID } from 'node:crypto';
+import { randomUUID, createHash } from 'node:crypto';
 
 export class AppError extends Error {
   constructor(status, message) { super(message); this.status = status; }
@@ -25,11 +25,35 @@ const now = () => new Date().toISOString();
 const info = row => ({ ...row, profile: JSON.parse(row.profile) });
 const correctionTypes = ['inicio_jornada','inicio_refeicao','fim_refeicao','inicio_repouso','fim_repouso','fim_jornada','outro'];
 
+const punchTypes = new Set(correctionTypes);
+const uuidPattern = /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/;
+function punchPayload(body) {
+  const event_id=body.event_id, event_type=body.event_type, captured_at=body.captured_at, offset_minutes=body.offset_minutes;
+  if (typeof event_id!=='string'||!uuidPattern.test(event_id)||!punchTypes.has(event_type)) fail(400,'Identificador ou tipo de marcação inválido.');
+  if (typeof captured_at!=='string'||!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(captured_at)||!Number.isFinite(Date.parse(captured_at))||new Date(captured_at).toISOString()!==captured_at) fail(400,'Horário de captura inválido.');
+  if (!Number.isInteger(offset_minutes)||Math.abs(offset_minutes)>840) fail(400,'Fuso horário inválido.');
+  return {event_id,event_type,captured_at,offset_minutes};
+}
+function punchDigest(p) {
+  return createHash('sha256').update(JSON.stringify([p.company_id,p.uid,p.event_id,p.event_type,p.captured_at,p.offset_minutes,p.received_at,p.receipt_id,p.clock_status]),'utf8').digest('hex');
+}
+function cursorEncode(p) { return Buffer.from(JSON.stringify([p.received_at,p.receipt_id])).toString('base64url'); }
+function cursorDecode(value) {
+  if (!value) return null;
+  try {
+    if (typeof value!=='string'||value.length>256||!/^[A-Za-z0-9_-]+$/.test(value)) throw Error();
+    const [at,id]=JSON.parse(Buffer.from(value,'base64url').toString('utf8'));
+    if(typeof at!=='string'||!Number.isFinite(Date.parse(at))||new Date(at).toISOString()!==at||typeof id!=='string'||!uuidPattern.test(id))throw Error();
+    return [at,id];
+  } catch { fail(400,'Cursor de histórico inválido.'); }
+}
+
 export function createStore(filename) {
   const db = new DatabaseSync(filename);
   db.exec(`
     PRAGMA foreign_keys=ON;
     PRAGMA journal_mode=WAL;
+    PRAGMA synchronous=FULL;
     PRAGMA busy_timeout=5000;
     CREATE TABLE IF NOT EXISTS companies (
       id TEXT PRIMARY KEY, name TEXT NOT NULL, profile TEXT NOT NULL, created_at TEXT NOT NULL
@@ -52,6 +76,21 @@ export function createStore(filename) {
       id TEXT PRIMARY KEY, company_id TEXT NOT NULL REFERENCES companies(id),
       actor_uid TEXT NOT NULL, action TEXT NOT NULL, target TEXT NOT NULL, at TEXT NOT NULL, detail TEXT NOT NULL
     );
+    CREATE TABLE IF NOT EXISTS punches (
+      company_id TEXT NOT NULL, uid TEXT NOT NULL, event_id TEXT NOT NULL,
+      event_type TEXT NOT NULL, captured_at TEXT NOT NULL, offset_minutes INTEGER NOT NULL,
+      received_at TEXT NOT NULL, receipt_id TEXT NOT NULL UNIQUE,
+      clock_status TEXT NOT NULL CHECK(clock_status IN ('normal','revisar')),
+      digest TEXT NOT NULL,
+      PRIMARY KEY(company_id,uid,event_id),
+      FOREIGN KEY(company_id,uid) REFERENCES members(company_id,uid)
+    );
+    CREATE INDEX IF NOT EXISTS punches_company_received ON punches(company_id,received_at DESC,receipt_id DESC);
+    CREATE INDEX IF NOT EXISTS punches_member_received ON punches(company_id,uid,received_at DESC,receipt_id DESC);
+    CREATE TRIGGER IF NOT EXISTS punches_no_update BEFORE UPDATE ON punches
+      BEGIN SELECT RAISE(ABORT,'Marcação original não pode ser alterada'); END;
+    CREATE TRIGGER IF NOT EXISTS punches_no_delete BEFORE DELETE ON punches
+      BEGIN SELECT RAISE(ABORT,'Marcação original não pode ser excluída'); END;
     CREATE INDEX IF NOT EXISTS members_uid ON members(uid);
     CREATE INDEX IF NOT EXISTS corrections_company ON corrections(company_id,created_at);
   `);
@@ -91,6 +130,36 @@ export function createStore(filename) {
         result.audit=all('SELECT * FROM audit WHERE company_id=? ORDER BY at DESC LIMIT 100',c);
       }
       return result;
+    },
+    recordPunch(c,u,body) { return tx(()=>{
+      const m=member(c,u,false,'motorista');
+      const payload=punchPayload(body);
+      const existing=get('SELECT * FROM punches WHERE company_id=? AND uid=? AND event_id=?',c,u,payload.event_id);
+      if(existing) {
+        if(existing.event_type!==payload.event_type||existing.captured_at!==payload.captured_at||existing.offset_minutes!==payload.offset_minutes)fail(409,'Este identificador já está associado a uma marcação diferente.');
+        // Lost acknowledgement can be recovered after termination, without allowing new entries.
+        return existing;
+      }
+      if(m.status!=='ativo')fail(403,'Vínculo não ativo. Preserve a marcação local e contate o RH.');
+      const received_at=now(), receipt_id=randomUUID();
+      const clock_status=(Date.parse(payload.captured_at)>Date.parse(received_at)+120000 ||
+        (m.accepted_at&&Date.parse(payload.captured_at)<Date.parse(m.accepted_at)))?'revisar':'normal';
+      const p={company_id:c,uid:u,...payload,received_at,receipt_id,clock_status};
+      p.digest=punchDigest(p);
+      run('INSERT INTO punches (company_id,uid,event_id,event_type,captured_at,offset_minutes,received_at,receipt_id,clock_status,digest) VALUES (?,?,?,?,?,?,?,?,?,?)',p.company_id,p.uid,p.event_id,p.event_type,p.captured_at,p.offset_minutes,p.received_at,p.receipt_id,p.clock_status,p.digest);
+      audit(c,u,'marcacao_recebida',p.receipt_id,{event_id:p.event_id,clock_status});
+      return p;
+    }); },
+    listPunches(c,u,cursor) {
+      const m=member(c,u);
+      if(m.status==='convidado'||(m.role==='rh'&&m.status!=='ativo'))fail(403,'Histórico indisponível.');
+      const tuple=cursorDecode(cursor), admin=m.role==='rh';
+      const params=admin?[c]:[c,u];
+      let sql='SELECT * FROM punches WHERE company_id=?'+(admin?'':' AND uid=?');
+      if(tuple){sql+=' AND (received_at<? OR (received_at=? AND receipt_id<?))';params.push(tuple[0],tuple[0],tuple[1]);}
+      const rows=all(sql+' ORDER BY received_at DESC,receipt_id DESC LIMIT 101',...params);
+      const page=rows.slice(0,100);
+      return {punches:page,next_cursor:rows.length>100?cursorEncode(page.at(-1)):null};
     },
     invite(c,u,body) {
       member(c,u,true,'rh'); const target=uid(body.uid);

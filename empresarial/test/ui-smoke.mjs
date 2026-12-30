@@ -22,6 +22,20 @@ try{
   page.once('dialog',d=>d.accept());
   await page.getByRole('button',{name:'Aceitar vínculo'}).click();
   await page.getByText('Solicitar correção de ponto').waitFor();
+  // Ensure offline shell is installed before simulating loss of service.
+  await page.evaluate(async()=>{await navigator.serviceWorker.ready;if(!navigator.serviceWorker.controller)await new Promise(r=>navigator.serviceWorker.addEventListener('controllerchange',r,{once:true}));});
+  await page.context().setOffline(true);
+  await page.getByRole('button',{name:'Registrar ponto',exact:true}).click();
+  await page.getByText('Salva no aparelho — pendente',{exact:true}).waitFor();
+  assert.equal(store.listPunches('DEMO','driver').punches.length,0);
+  // A closed/reloaded offline app may not authenticate, but must not lose the local queue.
+  await page.reload();
+  await page.getByText('Sem conexão para entrar.',{exact:false}).waitFor();
+  await page.context().setOffline(false);
+  await page.waitForFunction(()=>!document.querySelector('#login button').disabled);
+  await login('driver');
+  await page.getByText('Confirmada pelo servidor',{exact:true}).waitFor();
+  assert.equal(store.listPunches('DEMO','driver').punches.length,1);
   await page.getByLabel('Horário solicitado').fill('2025-01-01T07:00');
   await page.getByLabel('Justificativa').fill('Marcação esquecida.');
   await page.getByRole('button',{name:'Enviar solicitação'}).click();

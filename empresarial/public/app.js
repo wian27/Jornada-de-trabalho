@@ -1,3 +1,4 @@
+import { createIndexedQueue, capturePunch, flushQueue, validReceipt } from './punch-queue.js';
 const $=id=>document.getElementById(id);
 const el=(tag,txt='',cls='')=>{const n=document.createElement(tag);if(txt)n.textContent=txt;if(cls)n.className=cls;return n;};
 const append=(p,...children)=>{p.append(...children);return p;};
@@ -6,15 +7,17 @@ const statuses={convidado:'Convite pendente',ativo:'Vínculo ativo',encerrado:'V
 const kinds={inicio_jornada:'Início de jornada',inicio_refeicao:'Início de refeição',fim_refeicao:'Fim de refeição',inicio_repouso:'Início de repouso',fim_repouso:'Fim de repouso',fim_jornada:'Fim de jornada',outro:'Outro'};
 const fmt=s=>s?new Date(s).toLocaleString('pt-BR'):'—';
 let token='',me=null,selected='',epoch=0,config;
+const queue=createIndexedQueue();
+let syncing=false,punchView=null,captureBusy=false;
 function status(message='',error=false){$('status').hidden=!message;$('status').textContent=message;$('status').classList.toggle('error',error);}
-function logout(message=''){epoch++;token='';me=null;selected='';$('dashboard').hidden=true;$('logout').hidden=true;$('loginPanel').hidden=false;$('companyPanel').replaceChildren();$('companies').replaceChildren();$('login').reset();status(message);}
+function logout(message=''){epoch++;token='';me=null;selected='';punchView=null;$('dashboard').hidden=true;$('logout').hidden=true;$('loginPanel').hidden=false;$('companyPanel').replaceChildren();$('companies').replaceChildren();$('login').reset();status(message);}
 async function api(path,body){
   const sessionEpoch=epoch;
-  const response=await fetch('/api'+path,{method:body===undefined?'GET':'POST',headers:{Authorization:'Bearer '+token,...(body===undefined?{}:{'Content-Type':'application/json'})},body:body===undefined?undefined:JSON.stringify(body)});
+  const response=await fetch('/api'+path,{method:body===undefined?'GET':'POST',headers:{Authorization:'Bearer '+token,...(body===undefined?{}:{'Content-Type':'application/json'})},body:body===undefined?undefined:JSON.stringify(body),signal:AbortSignal.timeout(15000)});
   const data=await response.json().catch(()=>({error:'Resposta indisponível.'}));
   if(sessionEpoch!==epoch)throw Error('Sessão encerrada.');
-  if(response.status===401){logout('Sessão encerrada. Entre novamente.');throw Error('Entre novamente.');}
-  if(!response.ok)throw Error(data.error??'Operação indisponível.');
+  if(response.status===401){logout('Sessão encerrada. As marcações locais ficam preservadas até o próximo acesso.');}
+  if(!response.ok)throw Object.assign(Error(data.error??'Operação indisponível.'),{status:response.status});
   return data;
 }
 async function busy(b,action){if(b.disabled)return;b.disabled=true;const e=epoch;status();try{await action();}catch(err){if(e===epoch)status(err.message||'Não foi possível concluir.',true);}finally{b.disabled=false;}}
@@ -24,7 +27,7 @@ $('login').addEventListener('submit',ev=>{
     const auth=await resp.json();ev.target.password.value='';
     if(!resp.ok||!auth.idToken)throw Error('Não foi possível entrar. Confira os dados da sua conta.');
     token=auth.idToken;epoch++;try{await refresh();}catch(e){logout(e.message);throw e;}
-    $('loginPanel').hidden=true;$('dashboard').hidden=false;$('logout').hidden=false;
+    $('loginPanel').hidden=true;$('dashboard').hidden=false;$('logout').hidden=false;void syncPunches();
   });
 });
 $('logout').onclick=()=>logout();
@@ -54,9 +57,10 @@ function form(fields,label,action){
   f.addEventListener('submit',ev=>{ev.preventDefault();void busy(b,async()=>{await action(Object.fromEntries(new FormData(f)));});});return f;
 }
 async function load(){
-  const c=selected,p=$('companyPanel');p.replaceChildren();
-  if(!c)return;
-  const d=await api('/companies/'+encodeURIComponent(c));if(c!==selected)return;render(d,c,p);
+  const c=selected,p=$('companyPanel');
+  if(!c){p.replaceChildren();punchView=null;return;}
+  if(punchView?.company!==c){p.replaceChildren();punchView=null;}
+  const d=await api('/companies/'+encodeURIComponent(c));if(c!==selected)return;p.replaceChildren();punchView=null;render(d,c,p);
 }
 async function mutate(c,route,data,message){await api('/companies/'+encodeURIComponent(c)+'/'+route,data);if(c===selected)await refresh();status(message);}
 function render(d,c,p){
@@ -67,6 +71,7 @@ function render(d,c,p){
   if(member.status==='convidado'){
     const card=section('Confirme seu vínculo');append(card,el('p','Você recebeu um convite desta empresa. Revise seus dados antes de confirmar.'),item('Colaborador',profile.name),item('Matrícula',profile.registration),button('Aceitar vínculo',ev=>{if(confirm('Confirmar seu vínculo com '+company.name+'?'))void busy(ev.currentTarget,()=>mutate(c,'accept',{},'Vínculo confirmado.'));},'primary'));p.append(card);return;
   }
+  if(member.status==='ativo'||(member.status==='encerrado'&&member.role==='motorista'))p.append(punchSection(d,c));
   const functional=section('Meus dados funcionais');functional.append(append(el('div','','grid'),item('Colaborador',profile.name),item('Matrícula',profile.registration),item('Cargo',profile.cargo),item('Admissão',profile.admission),item('Unidade',profile.unit),item('Veículos vinculados',profile.vehicles)));p.append(functional);
   if(member.status==='encerrado'){p.append(append(section('Histórico de vínculo'),el('p','Encerrado em '+fmt(member.ended_at)+'. Novas solicitações estão indisponíveis.')));p.append(corrections(d,c,false));return;}
   const cp=company.profile;
@@ -94,4 +99,142 @@ function corrections(d,c,admin){
     s.append(row);
   }return s;
 }
-try{config=await fetch('/api/config').then(r=>r.json());if(!config.apiKey)throw Error();}catch{status('Autenticação indisponível. Tente novamente mais tarde.',true);$('login').querySelector('button').disabled=true;}
+const localTime=(at,offset)=>{
+  const shifted=new Date(Date.parse(at)+offset*60000);
+  const sign=offset>=0?'+':'−',abs=Math.abs(offset);
+  const zone=sign+String(Math.floor(abs/60)).padStart(2,'0')+':'+String(abs%60).padStart(2,'0');
+  return shifted.toLocaleString('pt-BR',{timeZone:'UTC'})+' (UTC'+zone+')';
+};
+function downloadPunch(row,companyName){
+  const r=row.receipt??null,p=row.payload;
+  const content=[
+    'JORNADA NA ESTRADA — '+(r?'RECIBO TÉCNICO DE RECEBIMENTO':'REGISTRO LOCAL NÃO CONFIRMADO'),
+    'Empresa: '+companyName+' ('+row.company_id+')','Conta: '+row.uid,
+    'Evento: '+(kinds[p.event_type]??p.event_type),
+    'Horário original: '+localTime(p.captured_at,p.offset_minutes),
+    'Identificador: '+p.event_id,
+    ...(r?['Recebido pelo servidor: '+fmt(r.received_at),'Confirmação: '+r.receipt_id,'Integridade SHA-256: '+r.digest,'Verificação de horário: '+(r.clock_status==='revisar'?'Revisar com RH':'Sem alerta automático')]:['O servidor ainda não confirmou o recebimento.']),
+    '',
+    'Registro de homologação. Não é comprovante legal de registro eletrônico de ponto assinado.'
+  ].join('\n');
+  const url=URL.createObjectURL(new Blob([content],{type:'text/plain;charset=utf-8'}));
+  const a=el('a');a.href=url;a.download='Jornada-'+p.event_id+'.txt';document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),1000);
+}
+function serverRow(p){
+  return {uid:p.uid,company_id:p.company_id,event_id:p.event_id,payload:{event_id:p.event_id,event_type:p.event_type,captured_at:p.captured_at,offset_minutes:p.offset_minutes},status:'confirmada',receipt:p};
+}
+async function refreshPunchRows(view){
+  if(view!==punchView||!me||view.uid!==me.uid)return;
+  const revision=(view.revision??0)+1;view.revision=revision;
+  let local=[],storageError=false;
+  try{if(!view.admin)local=(await queue.list(view.uid)).filter(r=>r.company_id===view.company);}
+  catch{storageError=true;}
+  if(view!==punchView||!me||view.uid!==me.uid||view.revision!==revision)return;
+  const rows=new Map();
+  for(const r of view.server)rows.set(r.uid+'|'+r.event_id,serverRow(r));
+  for(const r of local){
+    const key=r.uid+'|'+r.event_id,remote=rows.get(key);
+    if(remote&&validReceipt(r,remote.receipt))continue;
+    if(r.status!=='confirmada'&&remote)rows.set(key+'-pendente',r);
+    else rows.set(key,r);
+  }
+  const list=[...rows.values()].sort((a,b)=>b.payload.captured_at.localeCompare(a.payload.captured_at)||b.event_id.localeCompare(a.event_id));
+  const pending=list.filter(r=>r.status!=='confirmada').length;
+  view.connection.textContent=(navigator.onLine?'Rede detectada':'Sem conexão')+(view.admin?'':' · '+pending+' marcação(ões) sem confirmação');
+  view.connection.classList.toggle('pending',!navigator.onLine||pending>0);
+  if(view.register)view.register.disabled=captureBusy||storageError;
+  view.storageError.hidden=!storageError;view.history.replaceChildren();
+  if(!list.length)view.history.append(el('p','Nenhuma marcação encontrada neste histórico.','muted'));
+  for(const r of list){
+    const confirmed=r.status==='confirmada', label=confirmed?'Confirmada pelo servidor':r.status==='falha'?'Falha de envio — preservada':'Salva no aparelho — pendente';
+    const card=append(el('article','','punch-item'),append(el('div','','row'),el('strong',kinds[r.payload.event_type]??r.payload.event_type),el('span',label,'pill '+(confirmed?'':'pending'))),
+      el('p',localTime(r.payload.captured_at,r.payload.offset_minutes),'punch-time'));
+    if(view.admin)card.append(el('p',view.names.get(r.uid)||r.uid,'subtle'));
+    if(confirmed)append(card,el('p','Confirmação: '+r.receipt.receipt_id,'receipt-id'),el('p','Recebido: '+fmt(r.receipt.received_at),'subtle'),
+      ...(r.receipt.clock_status==='revisar'?[el('p','Horário do dispositivo requer conferência do RH.','clock-warning')]:[]));
+    else if(r.last_error)card.append(el('p',r.last_error,'subtle'));
+    card.append(button(confirmed?'Baixar recibo técnico':'Baixar registro local',()=>downloadPunch(r,view.name),'quiet'));
+    view.history.append(card);
+  }
+  view.more.hidden=!view.cursor;
+}
+async function loadPunchHistory(view,more=false){
+  if(view!==punchView||view.loading||!navigator.onLine)return;
+  view.loading=true;view.historyNote.textContent='Consultando confirmações…';
+  try{
+    const cursor=more&&view.cursor?'?cursor='+encodeURIComponent(view.cursor):'';
+    const data=await api('/companies/'+encodeURIComponent(view.company)+'/punches'+cursor);
+    if(view!==punchView)return;
+    view.server=more?[...view.server,...data.punches]:data.punches;view.cursor=data.next_cursor;
+    view.historyNote.textContent='Confirmações consultadas no servidor.';
+    if(!view.admin){
+      try{
+        const local=(await queue.list(view.uid)).filter(r=>r.company_id===view.company&&r.status!=='confirmada');
+        const byEvent=new Map(data.punches.map(r=>[r.event_id,r]));
+        for(const r of local){
+          const receipt=byEvent.get(r.event_id);
+          if(validReceipt(r,receipt))await queue.update(r,()=>({status:'confirmada',receipt,last_error:'',blocked:false,next_attempt:0}));
+        }
+      }catch{view.storageError.hidden=false;}
+    }
+  }catch(e){if(view===punchView)view.historyNote.textContent='Consulta indisponível. Os registros locais foram preservados.';}
+  finally{view.loading=false;if(view===punchView)await refreshPunchRows(view);}
+}
+async function syncPunches(retryAll=false){
+  if(syncing||!me||!navigator.onLine)return;
+  syncing=true;const current=me.uid,e=epoch;
+  try{
+    await flushQueue({queue,uid:current,retryAll,shouldContinue:()=>epoch===e&&me?.uid===current&&navigator.onLine,
+      send:(c,p)=>api('/companies/'+encodeURIComponent(c)+'/punches',p),
+      onChange:()=>{if(punchView)void refreshPunchRows(punchView);}
+    });
+  }catch{if(epoch===e)status('Não foi possível processar a fila local. Verifique o armazenamento do aparelho.',true);}
+  finally{syncing=false;if(epoch===e&&punchView){await refreshPunchRows(punchView);}}
+}
+function punchSection(d,c){
+  const admin=d.member.role==='rh',active=d.member.status==='ativo',scope={uid:me.uid,companyId:c};
+  const card=section(admin?'Marcações dos colaboradores':'Registro de ponto','punch-card');
+  const view={company:c,uid:me.uid,name:d.company.name,admin,names:new Map((d.members??[]).map(m=>[m.uid,m.profile.name||m.uid])),server:[],cursor:null,loading:false};
+  punchView=view;
+  view.connection=el('span','Consultando armazenamento…','pill');
+  view.storageError=el('p','Armazenamento local indisponível. Não confie em registros que ainda não foram salvos.','clock-warning');view.storageError.hidden=true;
+  append(card,view.connection,view.storageError);
+  if(!admin&&active){
+    const label=field('punch_type','Tipo de marcação',{options:kinds,value:'inicio_jornada'});
+    const input=label.querySelector('select');
+    view.register=button('Registrar ponto',async()=>{
+      if(captureBusy||punchView!==view||me?.uid!==scope.uid)return;
+      captureBusy=true;view.register.disabled=true;status();
+      try{
+        const at=new Date(),eventType=input.value;
+        // Request storage persistence opportunistically; never pretend it was granted.
+        if(navigator.storage?.persist)void navigator.storage.persist().catch(()=>{});
+        const row=await capturePunch(queue,scope,eventType,at);
+        if(punchView!==view||me?.uid!==scope.uid)return;
+        status('Ponto salvo no aparelho às '+localTime(row.payload.captured_at,row.payload.offset_minutes)+'. Aguardando confirmação.');
+        await refreshPunchRows(view);void syncPunches();
+      }catch{if(punchView===view)status('O ponto NÃO foi salvo. Verifique o armazenamento e tente novamente.',true);}
+      finally{captureBusy=false;if(punchView)void refreshPunchRows(punchView);}
+    },'primary');
+    append(card,label,view.register,el('p','A marcação utiliza o horário atual do dispositivo e fica em espera se não houver internet.','note'));
+  }
+  const tools=el('div','','actions');
+  if(!admin)tools.append(button('Sincronizar agora',ev=>busy(ev.currentTarget,async()=>{
+    if(!navigator.onLine)throw Error('Sem internet. Registros salvos permanecem no aparelho.');
+    await syncPunches(true);await loadPunchHistory(view);
+  }),'quiet'));
+  tools.append(button('Consultar histórico',ev=>busy(ev.currentTarget,()=>loadPunchHistory(view)),'quiet'));
+  view.historyNote=el('p',navigator.onLine?'Consultando histórico…':'Sem conexão. Mostrando registros salvos no dispositivo.','subtle');
+  view.history=el('div','','punch-history');
+  view.more=button('Carregar anteriores',ev=>busy(ev.currentTarget,()=>loadPunchHistory(view,true)),'quiet');view.more.hidden=true;
+  append(card,tools,view.historyNote,view.history,view.more,el('p','Ambiente de validação. Recibo técnico não é comprovante legal assinado.','note'));
+  void refreshPunchRows(view);void loadPunchHistory(view);return card;
+}
+// Load configuration online; no credentials or user data are cached by the service worker.
+async function loadConfig(){try{config=await fetch('/api/config',{signal:AbortSignal.timeout(10000)}).then(r=>r.json());if(!config.apiKey)throw Error();$('login').querySelector('button').disabled=false;}catch{status('Sem conexão para entrar. As marcações já salvas serão preservadas; reconecte para acessar sua conta.',true);$('login').querySelector('button').disabled=true;}}
+await loadConfig();
+if('serviceWorker' in navigator)navigator.serviceWorker.register('/sw.js').catch(()=>{});
+window.addEventListener('online',()=>{if(!me)void loadConfig();else {void syncPunches();if(punchView)void loadPunchHistory(punchView);}});
+window.addEventListener('offline',()=>{if(punchView)void refreshPunchRows(punchView);});
+document.addEventListener('visibilitychange',()=>{if(!document.hidden&&me){void syncPunches();if(punchView)void loadPunchHistory(punchView);}});
+setInterval(()=>{if(me&&navigator.onLine)void syncPunches();},30000);
