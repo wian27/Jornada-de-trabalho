@@ -8,11 +8,11 @@ const button=(label,fn,cls='')=>{const n=el('button',label,cls);n.type='button';
 const statuses={convidado:'Convite pendente',ativo:'Vínculo ativo',encerrado:'Vínculo encerrado',pendente:'Em análise',aprovada:'Aprovada',recusada:'Recusada'};
 const kinds={inicio_jornada:'Início de jornada',inicio_refeicao:'Início de refeição',fim_refeicao:'Fim de refeição',inicio_repouso:'Início de repouso',fim_repouso:'Fim de repouso',fim_jornada:'Fim de jornada',outro:'Outro'};
 const fmt=s=>s?new Date(s).toLocaleString('pt-BR'):'—';
-let token='',me=null,selected='',epoch=0,config;
+let token='',me=null,selected='',epoch=0,config,masterCompany='';
 const queue=createIndexedQueue();
 let syncing=false,punchView=null,captureBusy=false,correctionEditor=null,alertView=null,reminderView=null,reminderBusy=false,calendarView=null;
 function status(message='',error=false){$('status').hidden=!message;$('status').textContent=message;$('status').classList.toggle('error',error);}
-function logout(message=''){alertView=null;reminderView=null;calendarView=null;epoch++;token='';me=null;selected='';punchView=null;correctionEditor=null;$('brandName').textContent='Jornada na Estrada';$('brandCaption').textContent='Registro de ponto';$('dashboard').hidden=true;$('logout').hidden=true;$('loginPanel').hidden=false;$('companyPanel').replaceChildren();$('companies').replaceChildren();$('login').reset();status(message);}
+function logout(message=''){alertView=null;reminderView=null;calendarView=null;epoch++;token='';me=null;selected='';masterCompany='';$('masterPanel').hidden=true;$('masterPanel').replaceChildren();punchView=null;correctionEditor=null;$('brandName').textContent='Jornada na Estrada';$('brandCaption').textContent='Registro de ponto';$('dashboard').hidden=true;$('logout').hidden=true;$('loginPanel').hidden=false;$('companyPanel').replaceChildren();$('companies').replaceChildren();$('login').reset();status(message);}
 async function api(path,body){
   const sessionEpoch=epoch;
   const response=await fetch('/api'+path,{method:body===undefined?'GET':'POST',headers:{Authorization:'Bearer '+token,...(body===undefined?{}:{'Content-Type':'application/json'})},body:body===undefined?undefined:JSON.stringify(body),signal:AbortSignal.timeout(15000)});
@@ -44,6 +44,9 @@ async function refresh(){
   $('noCompanies').hidden=!!me.memberships.length;select.hidden=!me.memberships.length;
   if(!me.memberships.some(m=>m.company_id===selected))selected=me.memberships[0]?.company_id??'';
   select.value=selected;await load();
+  $('membershipPanel').hidden=!!me.master&&!me.memberships.length;
+  $('masterPanel').hidden=!me.master;
+  if(me.master){if(!selected){$('dashboardTitle').textContent='Administração Master';$('brandName').textContent='Jornada Empresarial';$('identity').hidden=true;}await renderMaster();}else $('masterPanel').replaceChildren();
 }
 const section=(title,cls='')=>append(el('section','','card '+cls),el('h2',title));
 const item=(name,value)=>append(el('div','','detail'),el('h3',name),el('p',value||'Ainda não informado.'));
@@ -65,6 +68,110 @@ async function load(){
   const d=await api('/companies/'+encodeURIComponent(c));if(c!==selected)return;p.replaceChildren();punchView=null;render(d,c,p);
 }
 async function mutate(c,route,data,message){await api('/companies/'+encodeURIComponent(c)+'/'+route,data);if(c===selected)await refresh();status(message);}
+async function renderMaster(){
+  const host=$('masterPanel'),session=epoch;host.replaceChildren(el('p','Consultando empresas…','muted'));
+  try{
+    const data=await api('/master/companies');
+    if(session!==epoch||!me?.master)return;
+    host.replaceChildren();
+    const card=section('Administração Master','master-card');
+    const list=data.companies;
+    const active=list.flatMap(c=>c.staff.filter(x=>x.kind==='ws'&&x.status==='ativo'));
+    append(card,append(el('div','','grid'),item('Empresas cadastradas',String(list.length)),item('Operadores WS ativos',String(new Set(active.map(x=>x.uid)).size))));
+    const create=el('details','','statement-group');
+    const referenceField=()=>field('reference','Referência da autorização da empresa',{required:true,max:250});
+    const ops={proprio:'Gestão própria',assistido:'Atendimento assistido WS'};
+    const roles={empresa:'RH interno',ws:'Operador WS'};
+    const perform=async(path,body,message)=>{await api(path,body);await refresh();status(message);};
+    create.append(el('summary','Cadastrar empresa'),form([field('company_id','Código da empresa',{required:true,max:40}),field('name','Razão social / nome',{required:true}),field('admin_uid','UID da conta do primeiro responsável',{required:true,max:128}),field('mode','Modalidade',{options:ops,value:'proprio'}),field('kind','Tipo de responsável',{options:roles,value:'empresa'}),referenceField()],'Criar empresa',b=>perform('/master/companies',b,'Empresa cadastrada.')));
+    card.append(create);host.append(card);
+    if(!list.length){card.append(el('p','Nenhuma empresa cadastrada.','muted'));return;}
+    if(!list.some(c=>c.id===masterCompany))masterCompany=list[0].id;
+    const choose=field('company','Empresa para administrar',{options:Object.fromEntries(list.map(c=>[c.id,c.name+' · '+c.id])),value:masterCompany});
+    const selector=choose.querySelector('select'),panel=el('div');
+    selector.addEventListener('change',()=>{masterCompany=selector.value;draw();});
+    card.append(choose,panel);
+    function draw(){
+      const c=list.find(x=>x.id===masterCompany);if(!c)return;panel.replaceChildren();
+      const base='/master/companies/'+encodeURIComponent(c.id);
+      append(panel,append(el('div','','row'),el('h3',c.name),el('span',ops[c.service_mode],'pill')),el('p',c.drivers+' motorista(s) ativo(s)','subtle'));
+      const mode=el('details','','statement-group');
+      mode.append(el('summary','Alterar modalidade'),form([field('mode','Modalidade',{options:ops,value:c.service_mode}),referenceField()],'Salvar modalidade',async b=>{
+        if(b.mode==='proprio'&&c.service_mode==='assistido'&&!confirm('Encerrar atendimento assistido? O acesso dos operadores WS e a programação de envio serão revogados/pausados.'))return;
+        await perform(base+'/mode',b,'Modalidade atualizada.');
+      }));panel.append(mode);
+      const staff=section('Responsáveis autorizados','master-staff');
+      for(const r of c.staff){
+        const row=append(el('div','','item'),append(el('div','','row'),el('strong',r.name||r.uid),badge(r.status)),el('p',roles[r.kind]+' · '+r.uid,'subtle'));
+        if(r.status==='ativo'){
+          const revoke=el('details','','statement-group');revoke.append(el('summary','Revogar acesso'),form([referenceField()],'Revogar',async b=>{
+            if(!confirm('Revogar este acesso apenas em '+c.name+'?'))return;
+            await perform(base+'/revoke',{uid:r.uid,...b},'Acesso revogado.');
+          }));row.append(revoke);
+        }staff.append(row);
+      }
+      const assign=el('details','','statement-group');
+      const allowedRoles=c.service_mode==='assistido'?roles:{empresa:roles.empresa};
+      assign.append(el('summary','Vincular responsável / operador'),form([field('uid','UID da conta autorizada',{required:true,max:128}),field('name','Nome do responsável',{required:true}),field('kind','Tipo de acesso',{options:allowedRoles,value:c.service_mode==='assistido'?'ws':'empresa'}),referenceField()],'Conceder acesso',async b=>{
+        if(!confirm('Conceder acesso aos dados de ponto de '+c.name+' à conta indicada?'))return;
+        await perform(base+'/assign',b,'Acesso concedido.');
+      }));
+      staff.append(assign);panel.append(staff,reportSettingsSection(c.id));
+    }draw();
+  }catch(e){if(session===epoch&&me?.master)host.replaceChildren(el('p',e.message||'Painel Master indisponível.','clock-warning'));}
+}
+function reportSettingsSection(c){
+  const card=section('Destinatários e envio mensal','report-settings-card'),content=el('div');
+  const session=epoch;
+  const current=()=>card.isConnected&&session===epoch;
+  append(card,el('p','Somente destinatários autorizados poderão receber o PDF. A programação fica pausada após alterações na lista.','muted'),content);
+  async function loadSettings(){
+    content.replaceChildren(el('p','Consultando programação…','subtle'));
+    try{
+      const data=await api('/companies/'+encodeURIComponent(c)+'/report-settings');
+      if(!current())return;
+      draw(data);
+    }catch(e){if(current())content.replaceChildren(el('p',e.message,'clock-warning'));}
+  }
+  const change=async(route,payload,message)=>{await api('/companies/'+encodeURIComponent(c)+'/'+route,payload);if(current()){await loadSettings();status(message);}};
+  function referenceField(label='Referência da autorização'){return field('reference',label,{required:true,max:250});}
+  function draw(data){
+    content.replaceChildren();
+    const s=data.schedule;
+    append(content,append(el('div','','row'),el('strong','Envio mensal'),el('span',s.enabled?(data.mailConfigured?'Habilitado':'Habilitado, SMTP indisponível'):'Pausado','pill '+(s.enabled&&data.mailConfigured?'':'pending'))),
+      el('p',data.mailConfigured?'SMTP configurado no servidor; aceite real ainda depende do serviço de e-mail.':'SMTP indisponível. Nenhum envio automático será realizado.','subtle'));
+    if(s.enabled)content.append(el('p','Dia '+s.day+' às '+s.time+' · '+s.timezone+' · competência anterior · início '+s.first_cycle,'subtle'));
+    const recipients=el('div');
+    if(!data.recipients.length)recipients.append(el('p','Nenhum destinatário cadastrado.','subtle'));
+    for(const r of data.recipients){
+      const row=append(el('div','','item'),append(el('div','','row'),el('strong',r.name),el('span',r.active?'Autorizado':'Revogado','pill '+(r.active?'':'ended'))),el('p',r.email,'subtle'));
+      if(data.canManage&&r.active){
+        const rev=el('details','','statement-group');rev.append(el('summary','Revogar destinatário'),form([referenceField('Motivo da revogação')],'Revogar',async b=>{
+          if(confirm('Revogar este destinatário e pausar a programação?'))await change('report-recipient/disable',{id:r.id,...b},'Destinatário revogado e programação pausada.');
+        }));row.append(rev);
+      }recipients.append(row);
+    }content.append(recipients);
+    if(data.canManage){
+      const add=el('details','','statement-group');
+      add.append(el('summary','Cadastrar destinatário autorizado'),form([field('name','Nome do destinatário',{required:true}),field('email','E-mail autorizado',{type:'email',max:254,required:true}),field('email_confirm','Repita o e-mail',{type:'email',max:254,required:true}),referenceField()],'Autorizar destinatário',async b=>{
+        if(confirm('Autorizar '+b.email+' a receber relatórios desta empresa? A programação será pausada.'))await change('report-recipient',b,'Destinatário autorizado. Revise e habilite a programação quando estiver pronta.');
+      }));content.append(add);
+      const schedule=el('details','','statement-group'),zones=Object.fromEntries([...new Set([s.timezone,'America/Campo_Grande','America/Sao_Paulo','America/Cuiaba','America/Manaus','America/Rio_Branco','America/Boa_Vista'])].map(z=>[z,z]));
+      const day=field('day','Dia do mês (1 a 28)',{type:'number',required:true,value:String(s.day)});day.querySelector('input').min=1;day.querySelector('input').max=28;
+      schedule.append(el('summary','Programar envio mensal'),form([field('enabled','Estado',{options:{0:'Pausado',1:'Habilitado'},value:String(s.enabled)}),day,field('time','Horário',{type:'time',required:true,value:s.time}),field('timezone','Fuso horário',{options:zones,value:s.timezone}),referenceField()],'Salvar programação',async b=>{
+        const enabled=b.enabled==='1';if(enabled&&!data.mailConfigured)throw Error('Configure SMTP no servidor antes de habilitar.');
+        if(enabled&&!confirm('Habilitar envio mensal da competência anterior para os destinatários ativos?'))return;
+        await change('report-schedule',{enabled,day:Number(b.day),time:b.time,timezone:b.timezone,reference:b.reference,version:s.version},'Programação salva.');
+      }));content.append(schedule);
+    }else content.append(el('p','Operador WS: somente leitura de destinatários e programação. A autorização cabe ao Master ou RH interno.','note'));
+    const history=el('details','','statement-group');history.append(el('summary','Histórico de envios ('+data.deliveries.length+')'));
+    const labels={enviado:'Aceito pelo SMTP',enviando:'Em processamento',falhou:'Falha de preparação',incerto:'Entrega incerta',cancelado:'Cancelado'};
+    for(const d of data.deliveries)history.append(append(el('div','','item'),append(el('div','','row'),el('strong',d.month+' · '+d.recipient_name),el('span',labels[d.status]??d.status,'pill '+(d.status==='enviado'?'':'pending'))),el('p',d.email+' · '+fmt(d.updated_at),'subtle'),el('p',d.result,'subtle')));
+    if(!data.deliveries.length)history.append(el('p','Nenhum envio registrado.','muted'));
+    content.append(history);
+  }
+  void loadSettings();return card;
+}
 function contactFields(profile={}){
   const phone=field('whatsapp','WhatsApp (DDD e número)',{type:'tel',max:32,value:profile.whatsapp??''});
   phone.querySelector('input').placeholder='(67) 99999-0000 ou +55…';
@@ -87,7 +194,17 @@ function monthlyReportSection(c){
       result.textContent='Relatório de '+report.workers.length+' colaborador(es) preparado. Confira o arquivo e o destinatário antes de enviar.';
     }catch(e){result.textContent='Não foi possível preparar o relatório.';throw e;}
   });
-  append(card,f,result,el('p','Exportação técnica de homologação. Não é enviada automaticamente e não substitui documento oficial ou folha de pagamento.','note'));
+  const pdf=button('Baixar relatório em PDF',ev=>busy(ev.currentTarget,async()=>{
+    const month=f.elements.month.value;if(!/^\d{4}-\d{2}$/.test(month))throw Error('Selecione a competência.');
+    const session=epoch;result.textContent='Gerando PDF…';
+    const response=await fetch('/api/companies/'+encodeURIComponent(c)+'/monthly-report/pdf?'+new URLSearchParams({month}),{headers:{Authorization:'Bearer '+token},signal:AbortSignal.timeout(60000)});
+    if(session!==epoch||selected!==c||!card.isConnected)return;
+    if(response.status===401){logout('Sessão encerrada.');throw Error('Entre novamente.');}
+    if(!response.ok||!response.headers.get('Content-Type')?.startsWith('application/pdf')){const error=await response.json().catch(()=>({}));throw Error(error.error??'PDF indisponível.');}
+    const blob=await response.blob();if(session!==epoch||selected!==c||!card.isConnected)return;
+    const url=URL.createObjectURL(blob),a=el('a');a.href=url;a.download='Relatorio-'+c+'-'+month+'.pdf';document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),1000);result.textContent='PDF preparado para conferência e envio.';
+  }),'quiet');
+  append(card,f,pdf,result,el('p','Exportação técnica de homologação. Não é enviada automaticamente e não substitui documento oficial ou folha de pagamento.','note'));
   return card;
 }
 function render(d,c,p){
@@ -104,7 +221,7 @@ function render(d,c,p){
   if(member.status==='convidado'){
     const card=section('Confirme seu vínculo');append(card,el('p','Você recebeu um convite desta empresa. Revise seus dados antes de confirmar.'),item('Colaborador',profile.name),item('Matrícula',profile.registration),item('WhatsApp',profile.whatsapp),item('E-mail de contato',profile.contact_email),button('Aceitar vínculo',ev=>{if(confirm('Confirmar seu vínculo com '+company.name+'?'))void busy(ev.currentTarget,()=>mutate(c,'accept',{},'Vínculo confirmado.'));},'primary'));p.append(card);return;
   }
-  if(admin&&member.status==='ativo')p.append(calendarSection(d,c),alertSection(c),monthlyReportSection(c),statementSection(d,c));
+  if(admin&&member.status==='ativo')p.append(calendarSection(d,c),alertSection(c),monthlyReportSection(c),reportSettingsSection(c),statementSection(d,c));
   if(member.status==='ativo'||(member.status==='encerrado'&&member.role==='motorista'))p.append(punchSection(d,c));
   if(!admin&&(member.status==='ativo'||member.status==='encerrado'))p.append(calendarSection(d,c));
   if(!admin&&member.status==='ativo')p.append(reminderSection(c));

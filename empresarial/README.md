@@ -1,4 +1,4 @@
-# Jornada na Estrada Empresarial — fases 1 a 7: Minha Empresa, marcações, notificações, calendário e atendimento assistido
+# Jornada na Estrada Empresarial — fases 1 a 8: Minha Empresa, marcações, atendimento assistido e relatórios
 
 Módulo independente de validação. A empresa utiliza um painel de ponto, não o monitoramento pessoal do motorista. O Jornada na Estrada pessoal permanece exclusivo do motorista, inclusive quando não existe vínculo empresarial. Não altera os cronômetros, APK, site pessoal, regras do Firestore ou banco de dados existente. A autenticação reaproveita as contas Firebase, mas os dados empresariais ficam num banco SQLite separado para o piloto.
 
@@ -22,16 +22,17 @@ Módulo independente de validação. A empresa utiliza um painel de ponto, não 
 
 ## Executar em ambiente local de desenvolvimento
 
-Node.js 24+, sem dependências de runtime externas. A API pública Firebase já usada no projeto pode ser lida do arquivo de configuração pessoal, ou fornecida por variáveis FIREBASE_API_KEY e FIREBASE_PROJECT_ID. Não é necessária chave privada de serviço para a verificação de conta. Não use credenciais ou usuários reais em testes automatizados.
+Node.js 24+. Instale as dependências locais com `npm install` (pdf-lib e nodemailer). A API pública Firebase já usada no projeto pode ser lida do arquivo de configuração pessoal, ou fornecida por variáveis FIREBASE_API_KEY e FIREBASE_PROJECT_ID. Não é necessária chave privada de serviço para a verificação de conta. Não use credenciais ou usuários reais em testes automatizados.
 
 ```sh
 cd empresarial
+npm install
 npm test
 npm run provision -- CODIGO-TESTE "Transportadora de teste" UID_DO_RH
 npm start
 ```
 
-O UID do RH deve ser previamente confirmado pelo operador autorizado com a pessoa que administra a empresa. A página é servida em http://127.0.0.1:8080 por padrão. O motorista entra com uma conta existente e informa seu identificador ao RH, que cria o convite. A sessão é em memória, sem armazenamento de senha ou refresh token. Reentrada será necessária após recarregar ou expirar o token. A criação de empresa e de primeiro RH é deliberadamente fora da interface pública.
+O UID do RH deve ser previamente confirmado pelo operador autorizado com a pessoa que administra a empresa. A página é servida em http://127.0.0.1:8080 por padrão. O motorista entra com uma conta existente e informa seu identificador ao RH, que cria o convite. A sessão é em memória, sem armazenamento de senha ou refresh token. Reentrada será necessária após recarregar ou expirar o token. A criação de empresa e de primeiro RH é deliberadamente reservada à CLI confiável ou ao Master autorizado pelo servidor.
 
 A variável EMPRESA_DB define um arquivo de banco separado. HOST e PORT controlam a escuta; não exponha diretamente por HTTP público. Para implantação, use HTTPS com proxy, armazenamento persistente, controle de acesso ao host, retenção, backups, limites de acesso e revisão de segurança.
 
@@ -91,7 +92,7 @@ A folga não é pedido de autorização: registro direto pelo motorista já entr
 - Cadastro do motorista inclui nome completo, matrícula, cargo, admissão, unidade, veículos, WhatsApp com DDD/código internacional e e-mail de contato. Contatos são opcionais para não invalidar cadastros anteriores. Telefone é normalizado para formato internacional (sem "+" assume número nacional brasileiro com DDD), mas a titularidade do número/conta WhatsApp ainda não é verificada. Motorista vê e atualiza seus próprios contatos; RH autorizado consulta e edita dados funcionais do vínculo ativo ou convidado. Cadastro de motorista nunca concede função administrativa. Auditoria de atualização registra os campos alterados, sem replicar os valores de contato.
 - Botão Abrir WhatsApp utiliza o número apenas ao clicar, abre conversa externa sem texto pré-preenchido e não envia mensagem automaticamente. E-mails aqui são de contato, não de autenticação. Não são coletados CPF, documentos digitalizados, dados bancários ou outros dados que ainda não foram definidos como necessários. Não usar contatos para marketing ou compartilhamento com outras empresas.
 - Modalidades por empresa: **gestão própria**, com RH interno; **atendimento assistido WS**, que permite autorizar contas individuais da equipe WS para operacionalizar os pontos, solicitar/acompanhar ajustes, folgas, contatos/cadastro dos motoristas e relatórios. Um operador pode atender mais de um cliente, sempre com um vínculo explícito por empresa. Pode convidar motorista e atualizar seu cadastro no escopo contratado; não pode conceder acessos administrativos, alterar a modalidade, mudar as regras da empresa ou encerrar vínculo de motorista (ações de governança permanecem com RH interno/operador autorizado). Se atendimento assistido tiver apenas operador WS, a empresa poderá autorizar posteriormente um RH interno para as funções de governança. Nenhuma integração com rastreador, ERP ou dados pessoais é necessária.
-- Provisionamento, concessão, revogação e troca de modalidade existem somente na CLI de operador confiável do servidor. Devem ser usados após confirmar a identidade da conta e a autorização da empresa (referência registrada em auditoria). Não há endpoint público ou painel Master para conceder esses acessos nesta fase. Revogar um vínculo corta imediatamente o acesso às operações RH daquele cliente, preserva o histórico e não afeta outros clientes. Encerrar a modalidade assistida revoga todos os operadores WS ativos naquela empresa em uma transação. Vincular conta de motorista como RH da mesma empresa ou trocar sua função pelo cadastro é proibido. O operador local da CLI é confiado e não substitui um futuro Master autenticado.
+- Provisionamento, concessão, revogação e troca de modalidade existem na CLI de operador confiável do servidor e, a partir da fase 8, no painel Master autenticado. Devem ser usados após confirmar a identidade da conta e a autorização da empresa (referência registrada em auditoria). Os endpoints Master exigem autenticação e UID explicitamente autorizado no servidor. Revogar um vínculo corta imediatamente o acesso às operações RH daquele cliente, preserva o histórico e não afeta outros clientes. Encerrar a modalidade assistida revoga todos os operadores WS ativos naquela empresa em uma transação. Vincular conta de motorista como RH da mesma empresa ou trocar sua função pelo cadastro é proibido. O operador local da CLI é confiado e pode provisionar acessos independentemente do painel.
 - Exemplos de comandos de homologação (placeholders fictícios; executar apenas no banco correto):
   ```sh
   npm run provision -- EMP-TESTE "Empresa de teste" UID_WS assistido ws UID_OPERADOR "Referencia do contrato"
@@ -101,14 +102,34 @@ A folga não é pedido de autorização: registro direto pelo motorista já entr
   npm run rh-access -- mode EMP-TESTE proprio UID_OPERADOR "Fim do atendimento assistido"
   ```
 - Relatório mensal consolidado da empresa: download CSV para conferência e envio manual pelo operador, com resumo de dias com ponto, folgas, divergências, pedidos e pontos efetivos por dia (incluindo ajuste aprovado e fuso). O espelho individual continua incluindo originais e ajustes. O relatório não leva WhatsApp, e-mail de contato, localização ou dados de rastreamento; protege células de texto de fórmulas e registra a consulta na trilha. Não calcula folha, horas oficiais ou direitos. Inclui vínculos atuais e históricos com dados disponíveis; dias vazios não são classificados automaticamente como falta/folga. Limite do piloto: 500 colaboradores e 30 mil marcações efetivas por competência, sem exportar relatório parcial silenciosamente.
-- O envio de relatório por WhatsApp/e-mail, cadastro de destinatários autorizados, contrato de prestação e responsabilidades, política de retenção/privacidade, painel Master e comprovantes oficiais assinados ainda precisam ser preparados/validados antes do serviço real. Exportar não significa ter enviado. Testes exercitam isolamento, contatos, edição, autorização, revogação por cliente, migração e ausência de contatos no relatório. Interface e entrega precisam de homologação no navegador/Android.
+- A fase 8 adiciona PDF, destinatários autorizados, painel Master e programação de e-mail; envio por WhatsApp, contrato de prestação e responsabilidades, política de retenção/privacidade e comprovantes oficiais assinados continuam pendentes. Exportar não significa ter enviado. Testes exercitam isolamento, contatos, edição, autorização, revogação por cliente, migração e ausência de contatos no relatório. Interface e entrega precisam de homologação no navegador/Android.
+
+## Fase 8 — gestão Master, relatório PDF e envio mensal autorizado
+
+- Master autenticado é uma permissão independente, configurada pela lista de UIDs Firebase previamente verificados na variável `EMPRESA_MASTER_UIDS` (separados por vírgula). Sem essa configuração, ninguém recebe o papel Master. O painel permite criar empresas, selecionar modalidade, atribuir e revogar operadores WS e RH internos, com referência da autorização e trilha de auditoria. Um operador WS só vê empresas às quais está vinculado. O Master não recebe acesso aos pontos ou relatórios dos motoristas pelo simples papel Master: é necessário vínculo RH explícito. Não conceder permissões por e-mail, nome ou campo editável do usuário.
+- PDF mensal consolidado: download por RH interno ou operador WS com vínculo ativo, no mesmo escopo do CSV. Inclui resumo, dias com pontos e folgas, divergências, solicitações e marcações efetivas, com horários locais e indicações de ajustes. O relatório é paginado e não inclui WhatsApp, e-mail pessoal, GPS, velocidade ou cronômetros. A fonte PDF suporta os acentos do português; outros caracteres não suportados são exibidos como interrogação e o CSV preserva o texto original. É relatório técnico, não comprovante legal assinado nem folha de pagamento.
+- RH interno ou Master cadastra até dez destinatários ativos por empresa, conferindo o endereço de e-mail em dois campos e registrando referência da autorização da empresa. A autorização deve ser confirmada fora da interface; digitar o e-mail duas vezes não comprova titularidade. Revogação e inclusão de destinatários pausam o programa, exigindo nova habilitação explícita. Operadores WS podem consultar a programação, mas não autorizam destinatários nem ativam disparos. Evite caixas compartilhadas não autorizadas.
+- Envio mensal desativado por padrão. Sugestão inicial: dia 5, às 09:00 (America/Campo_Grande), editável (dia 1 a 28, horário e fuso). Envia competência do mês anterior, exclusivamente a destinatários ativos. Habilitação após o horário daquele mês inicia no mês seguinte; indisponibilidade temporária do servidor permite execução tardia dentro do mesmo mês, sem recuperação automática de meses anteriores. O processo confere a agenda a cada cinco minutos quando SMTP estiver habilitado; requer servidor ativo e banco persistente.
+- Cada combinação de empresa, destinatário e competência tem controle persistente de envio, impedindo repetição automática após tentativa. A autorização é reconfirmada imediatamente antes do disparo; não é possível recolher e-mail já enviado. Histórico distingue aceito pelo SMTP (não garante entrega final), falha de preparação, resposta incerta, em processamento e cancelamento. Não há reenvio automático em situações inconclusivas; conferir manualmente antes de enviar novamente.
+- Configuração do ambiente (placeholders de homologação, nunca versionar credenciais):
+  ```sh
+  EMPRESA_MASTER_UIDS=UID_FIREBASE_CONFIRMADO
+  EMPRESA_REPORT_MAIL_ENABLED=0
+  SMTP_HOST=smtp.exemplo.invalid
+  SMTP_PORT=465
+  SMTP_USER=CONTA_DE_TESTE
+  SMTP_PASS=SEGREDO_DE_TESTE
+  SMTP_FROM=relatorios@exemplo.invalid
+  ```
+  Somente habilite `EMPRESA_REPORT_MAIL_ENABLED=1` após configurar remetente autorizado, instalar as dependências e testar o SMTP em ambiente isolado. Porta 465 usa TLS direto; 587 exige STARTTLS. O SMTP deve aceitar a conta/remetente. A interface não habilita programa quando o transportador não foi configurado. Use cofre/variáveis de ambiente do provedor; não compartilhe senhas no Git. Anexo PDF tem limite de 8 MiB.
+- Testes com identidades, destinatários e SMTP simulados cobrem isolamento Master/RH/operadores, habilitação, competência, fuso, concorrência, revogação antes do disparo, falha inconclusiva e mudança de modalidade. Não foi enviado e-mail real, nem habilitado Master ou SMTP em produção.
 
 ## Próximas etapas antes de uso real
 
 - Validação de login contra um ambiente Firebase de teste, teste visual e avaliação mobile.
 - Hospedagem de homologação HTTPS, configuração de segurança, rate limiting, backup/recuperação, retenção/LGPD, tratamento de incidentes e integração de exclusão/encerramento de conta.
-- Painel Master autenticado para administrar empresas e permissões RH (CLI auditada disponível); recontratação e gestão de veículos com cadastro próprio.
-- Documentos PDF e comprovantes oficiais assinados, anexos, escala oficial, paginação da central e entrega nativa de lembretes; classificação e requisitos técnicos/trabalhistas a validar.
+- Homologação do painel Master com UID confirmado; recontratação e gestão de veículos com cadastro próprio.
+- Validar o PDF técnico, configuração SMTP, privacidade e entrega real a destinatários de teste; comprovantes oficiais assinados, anexos, escala oficial, paginação da central e entrega nativa de lembretes ainda pendentes; classificação e requisitos técnicos/trabalhistas a validar.
 - Fluxo explícito de resolução de pontos rejeitados, nova revisão de ajuste já aprovado, e validação trabalhista e de segurança antes de operar como ponto oficial. Cronômetros e alertas preventivos de direção evoluem apenas no aplicativo pessoal do motorista.
 - Integração opcional com RH do WS Gestão ERP, somente para vínculos e registros de ponto autorizados. Nenhuma integração de telemetria com o painel empresarial.
 

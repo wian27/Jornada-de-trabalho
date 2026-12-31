@@ -11,7 +11,8 @@
 <section id="dashboard" hidden>
   <div class="title-row"><div><p class="eyebrow">ÁREA EMPRESARIAL</p><h1 id="dashboardTitle">Minha Empresa</h1><p class="muted" id="email"></p></div><button id="refresh" class="quiet">Atualizar</button></div>
   <div class="card" id="identity"><h2>Meu identificador de conta</h2><p class="muted">Envie este identificador ao RH para receber um convite. Nunca compartilhe sua senha.</p><div class="copy"><code id="uid"></code><button class="quiet" id="copy">Copiar</button></div></div>
-  <section class="card"><h2>Meus vínculos</h2><label for="companies">Empresa</label><select id="companies"></select><p class="muted" id="noCompanies" hidden>Nenhum vínculo encontrado. Solicite um convite ao RH e toque em Atualizar.</p></section>
+  <section class="card" id="membershipPanel"><h2>Meus vínculos</h2><label for="companies">Empresa</label><select id="companies"></select><p class="muted" id="noCompanies" hidden>Nenhum vínculo encontrado. Solicite um convite ao RH e toque em Atualizar.</p></section>
+  <div id="masterPanel" hidden></div>
   <div id="companyPanel"></div>
 </section>
 <p id="status" role="status" aria-live="polite" hidden></p>

@@ -2,6 +2,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { randomUUID, createHash } from 'node:crypto';
 import { analyzePointAlerts } from './point-alerts.mjs';
 import { validDay,monthPeriod,summarizeCalendar } from './calendar.mjs';
+import { validZone,firstCycle,dueMonth } from './report-schedule.mjs';
 
 export class AppError extends Error {
   constructor(status, message) { super(message); this.status = status; }
@@ -96,7 +97,10 @@ function requestedTime(value) {
   return s;
 }
 
-export function createStore(filename) {
+export function createStore(filename,{masterUids=[]}={}) {
+  const masters=new Set(masterUids.map(uid));
+  const isMaster=u=>masters.has(u);
+  function requireMaster(u){if(!isMaster(u))fail(403,'Acesso exclusivo do Master autorizado.');}
   const db = new DatabaseSync(filename);
   db.exec(`
     PRAGMA foreign_keys=ON;
@@ -178,6 +182,26 @@ export function createStore(filename) {
       PRIMARY KEY(company_id,uid,day),
       FOREIGN KEY(company_id,uid) REFERENCES members(company_id,uid)
     );
+    CREATE TABLE IF NOT EXISTS report_recipients (
+      id TEXT PRIMARY KEY, company_id TEXT NOT NULL REFERENCES companies(id),
+      name TEXT NOT NULL,email TEXT NOT NULL,active INTEGER NOT NULL CHECK(active IN (0,1)),
+      reference TEXT NOT NULL,updated_by TEXT NOT NULL,updated_at TEXT NOT NULL,
+      UNIQUE(company_id,email)
+    );
+    CREATE TABLE IF NOT EXISTS report_schedules (
+      company_id TEXT PRIMARY KEY REFERENCES companies(id),enabled INTEGER NOT NULL CHECK(enabled IN (0,1)),
+      day INTEGER NOT NULL CHECK(day BETWEEN 1 AND 28),time TEXT NOT NULL,timezone TEXT NOT NULL,
+      first_cycle TEXT NOT NULL,version INTEGER NOT NULL,reference TEXT NOT NULL,
+      updated_by TEXT NOT NULL,updated_at TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS report_deliveries (
+      id TEXT PRIMARY KEY, company_id TEXT NOT NULL REFERENCES companies(id),
+      recipient_id TEXT NOT NULL REFERENCES report_recipients(id),month TEXT NOT NULL,schedule_version INTEGER NOT NULL,
+      status TEXT NOT NULL CHECK(status IN ('enviando','enviado','falhou','incerto','cancelado')),
+      created_at TEXT NOT NULL,updated_at TEXT NOT NULL,result TEXT NOT NULL,
+      UNIQUE(company_id,recipient_id,month)
+    );
+    CREATE INDEX IF NOT EXISTS report_deliveries_company ON report_deliveries(company_id,created_at);
     CREATE INDEX IF NOT EXISTS calendar_off_company_day ON calendar_days_off(company_id,day,status);
     CREATE INDEX IF NOT EXISTS point_alerts_company ON point_alerts(company_id,resolved_at,created_at);
     CREATE INDEX IF NOT EXISTS members_uid ON members(uid);
@@ -211,8 +235,7 @@ export function createStore(filename) {
     if(m.rh_kind!=='empresa')fail(403,'Esta operação exige o RH da empresa. Contate o responsável autorizado.');
     return m;
   }
-  // Operations below are deliberately only exposed by a trusted operator CLI,
-  // never by an authenticated application's API routes.
+  // Access management is available to trusted host CLI and authenticated, server-allowlisted Master only.
   function provision(c,name,admin,{mode='proprio',kind=mode==='assistido'?'ws':'empresa',actor=admin,reference='Provisionamento inicial'}={}) {
     c=code(c);name=text(name,'Nome da empresa',120,true);admin=uid(admin);actor=uid(actor);
     mode=serviceMode(mode);kind=rhKind(kind);reference=text(reference,'Referência da autorização',250,true);
@@ -254,6 +277,7 @@ export function createStore(filename) {
     return tx(()=>{
       const co=company(c);run('UPDATE companies SET service_mode=? WHERE id=?',mode,c);
       // Ending service revokes all WS operator access in the same transaction.
+      if(mode==='proprio'&&co.service_mode==='assistido')pauseReportSchedule(c,actor);
       if(mode==='proprio')for(const r of all("SELECT uid FROM members WHERE company_id=? AND role='rh' AND rh_kind='ws' AND status='ativo'",c)){
         run("UPDATE members SET status='encerrado',ended_at=? WHERE company_id=? AND uid=?",now(),c,r.uid);
         audit(c,actor,'acesso_rh_revogado',r.uid,{kind:'ws',reference});
@@ -316,10 +340,7 @@ export function createStore(filename) {
     if(marks.length>5000)fail(413,'Volume de marcações acima do limite mensal.');
     return marks;
   }
-  return {
-    close: () => db.close(), provision, assignRh, revokeRh, setServiceMode,
-    monthlyReport(c,u,month){return tx(()=>{
-      member(c,u,true,'rh');
+  function buildMonthlyReport(c,month,actor){
       let period;try{period=monthPeriod(month);}catch{fail(400,'Informe um mês válido.');}
       const workers=all("SELECT * FROM members WHERE company_id=? AND role='motorista' AND status!='convidado' ORDER BY uid LIMIT 501",c);
       if(workers.length>500)fail(413,'Relatório acima de 500 colaboradores; use espelhos individuais.');
@@ -333,9 +354,117 @@ export function createStore(filename) {
         const data=summarizeCalendar(period,marks,offs,alerts);
         rows.push({worker:{name:worker.profile.name,registration:worker.profile.registration,status:worker.status},totals:data.totals,days:data.days.map(({day,status,points,alert_count})=>({day,status,points,alert_count}))});
       }
-      audit(c,u,'relatorio_mensal_consultado',c,{month,workers:rows.length,markCount});
+      audit(c,actor,'relatorio_mensal_consultado',c,{month,workers:rows.length,markCount});
       return {company:{id:c,name:company(c).name},period,workers:rows};
+  }
+  function reportAccess(c,u,write=false){
+    if(isMaster(u)){company(c);return true;}
+    const m=member(c,u,true,'rh');
+    const allowed=m.rh_kind==='empresa';
+    if(write&&!allowed)fail(403,'Só o Master ou RH interno pode autorizar destinatários e programação.');
+    return allowed;
+  }
+  function pauseReportSchedule(c,u){
+    run("UPDATE report_schedules SET enabled=0,version=version+1,updated_by=?,updated_at=? WHERE company_id=?",u,now(),c);
+  }
+  const defaultSchedule=c=>({company_id:c,enabled:0,day:5,time:'09:00',timezone:'America/Campo_Grande',first_cycle:'',version:0,reference:''});
+  function getSchedule(c){return get('SELECT * FROM report_schedules WHERE company_id=?',c)??defaultSchedule(c);}
+  function deliveryCurrent(id){
+    return get(`SELECT d.*,r.email,r.name AS recipient_name FROM report_deliveries d
+      JOIN report_recipients r ON r.id=d.recipient_id AND r.company_id=d.company_id
+      JOIN report_schedules s ON s.company_id=d.company_id
+      WHERE d.id=? AND d.status='enviando' AND r.active=1 AND s.enabled=1 AND s.version=d.schedule_version`,id);
+  }
+  return {
+    close: () => db.close(), provision, assignRh, revokeRh, setServiceMode, isMaster,
+    masterOverview(u){
+      requireMaster(u);
+      const companies=all('SELECT id,name,service_mode FROM companies ORDER BY name,id LIMIT 501');
+      if(companies.length>500)fail(413,'Volume acima do limite deste painel de homologação.');
+      return {companies:companies.map(c=>({...c,drivers:get("SELECT COUNT(*) AS n FROM members WHERE company_id=? AND role='motorista' AND status='ativo'",c.id).n,
+        staff:all("SELECT uid,status,rh_kind,profile FROM members WHERE company_id=? AND role='rh' ORDER BY status,uid",c.id).map(m=>({uid:m.uid,status:m.status,kind:m.rh_kind,name:JSON.parse(m.profile).name}))}))};
+    },
+    masterProvision(u,b){
+      requireMaster(u);onlyFields(b,['company_id','name','admin_uid','mode','kind','reference']);
+      return provision(b.company_id,b.name,b.admin_uid,{mode:b.mode,kind:b.kind,actor:u,reference:text(b.reference,'Referência da autorização',250,true)});
+    },
+    masterAssign(u,c,b){requireMaster(u);onlyFields(b,['uid','kind','name','reference']);return assignRh(c,b.uid,{kind:b.kind,actor:u,reference:b.reference,name:b.name});},
+    masterRevoke(u,c,b){requireMaster(u);onlyFields(b,['uid','reference']);return revokeRh(c,b.uid,{actor:u,reference:b.reference});},
+    masterMode(u,c,b){requireMaster(u);onlyFields(b,['mode','reference']);return setServiceMode(c,b.mode,{actor:u,reference:b.reference});},
+    reportSettings(c,u){
+      const canManage=reportAccess(c,u);
+      return {canManage,recipients:all('SELECT id,name,email,active,reference,updated_at FROM report_recipients WHERE company_id=? ORDER BY active DESC,name',c),schedule:getSchedule(c),
+        deliveries:all(`SELECT d.id,d.month,d.status,d.created_at,d.updated_at,d.result,r.name AS recipient_name,r.email
+          FROM report_deliveries d JOIN report_recipients r ON r.id=d.recipient_id AND r.company_id=d.company_id
+          WHERE d.company_id=? ORDER BY d.created_at DESC LIMIT 100`,c)};
+    },
+    addReportRecipient(c,u,b){return tx(()=>{
+      reportAccess(c,u,true);onlyFields(b,['name','email','email_confirm','reference']);
+      const name=text(b.name,'Nome do destinatário',120,true),email=contactEmail(b.email).toLowerCase(),reference=text(b.reference,'Referência da autorização',250,true);
+      if(!email||!/^[a-z0-9.!#$%&'*+\/=?^_`{|}~-]+@[a-z0-9.-]+\.[a-z]{2,}$/i.test(email)||email!==contactEmail(b.email_confirm).toLowerCase())fail(400,'Confirme o e-mail autorizado.');
+      const old=get('SELECT id,active FROM report_recipients WHERE company_id=? AND email=?',c,email);
+      if(old?.active)fail(409,'Destinatário já ativo.');
+      if(get('SELECT COUNT(*) AS n FROM report_recipients WHERE company_id=? AND active=1',c).n>=10)fail(409,'Limite de 10 destinatários ativos.');
+      const id=old?.id??randomUUID();
+      run(`INSERT INTO report_recipients VALUES (?,?,?,?,1,?,?,?) ON CONFLICT(company_id,email) DO UPDATE SET name=excluded.name,active=1,reference=excluded.reference,updated_by=excluded.updated_by,updated_at=excluded.updated_at`,id,c,name,email,reference,u,now());
+      pauseReportSchedule(c,u);audit(c,u,'destinatario_relatorio_autorizado',id,{reference});return {ok:true};
     });},
+    disableReportRecipient(c,u,b){return tx(()=>{
+      reportAccess(c,u,true);onlyFields(b,['id','reference']);
+      const reference=text(b.reference,'Motivo da revogação',250,true);
+      if(typeof b.id!=='string'||!uuidPattern.test(b.id))fail(400,'Identificador inválido.');
+      const old=get('SELECT id FROM report_recipients WHERE company_id=? AND id=? AND active=1',c,b.id);
+      if(!old)fail(404,'Destinatário ativo indisponível.');
+      run('UPDATE report_recipients SET active=0,reference=?,updated_by=?,updated_at=? WHERE id=?',reference,u,now(),old.id);
+      pauseReportSchedule(c,u);audit(c,u,'destinatario_relatorio_revogado',old.id,{reference});return {ok:true};
+    });},
+    saveReportSchedule(c,u,b,{mailConfigured=false,at=new Date()}={}){return tx(()=>{
+      reportAccess(c,u,true);onlyFields(b,['enabled','day','time','timezone','reference','version']);
+      const old=getSchedule(c);
+      if(b.version!==old.version)fail(409,'Programação alterada; atualize o painel.');
+      if(typeof b.enabled!=='boolean'||!Number.isInteger(b.day)||b.day<1||b.day>28||typeof b.time!=='string'||!/^([01]\d|2[0-3]):[0-5]\d$/.test(b.time)||!validZone(b.timezone))fail(400,'Confira dia (1 a 28), horário e fuso.');
+      const reference=text(b.reference,'Referência da autorização',250,true);
+      if(b.enabled&&!mailConfigured)fail(409,'Configure o serviço de e-mail antes de habilitar disparos.');
+      if(b.enabled&&!get('SELECT id FROM report_recipients WHERE company_id=? AND active=1',c))fail(409,'Cadastre pelo menos um destinatário autorizado.');
+      const cycle=b.enabled?firstCycle(b,at):'',stamp=now();
+      run(`INSERT INTO report_schedules VALUES (?,?,?,?,?,?,?,?,?,?) ON CONFLICT(company_id) DO UPDATE SET enabled=excluded.enabled,day=excluded.day,time=excluded.time,timezone=excluded.timezone,first_cycle=excluded.first_cycle,version=excluded.version,reference=excluded.reference,updated_by=excluded.updated_by,updated_at=excluded.updated_at`,c,b.enabled?1:0,b.day,b.time,b.timezone,cycle,old.version+1,reference,u,stamp);
+      audit(c,u,'programacao_relatorio_atualizada',c,{enabled:b.enabled,day:b.day,time:b.time,timezone:b.timezone,first_cycle:cycle,reference});return {ok:true};
+    });},
+    dueReportDeliveries(at=new Date()){
+      const jobs=[];
+      for(const s of all('SELECT * FROM report_schedules WHERE enabled=1 ORDER BY company_id')){
+        const month=dueMonth(s,at);if(!month)continue;
+        for(const r of all(`SELECT id FROM report_recipients r WHERE r.company_id=? AND r.active=1
+          AND NOT EXISTS (SELECT 1 FROM report_deliveries d WHERE d.company_id=r.company_id AND d.recipient_id=r.id AND d.month=?) ORDER BY id`,s.company_id,month)){
+          jobs.push({company_id:s.company_id,recipient_id:r.id,month,schedule_version:s.version});if(jobs.length>=20)return jobs;
+        }
+      }return jobs;
+    },
+    claimReportDelivery(job,at=new Date()){return tx(()=>{
+      const s=getSchedule(job.company_id),month=dueMonth(s,at);
+      if(!month||month!==job.month||job.schedule_version!==s.version||!get('SELECT id FROM report_recipients WHERE company_id=? AND id=? AND active=1',job.company_id,job.recipient_id))return null;
+      const id=randomUUID(),stamp=at.toISOString();
+      const res=run('INSERT OR IGNORE INTO report_deliveries VALUES (?,?,?,?,?,?,?,?,?)',id,job.company_id,job.recipient_id,month,s.version,'enviando',stamp,stamp,'');
+      return res.changes?id:null;
+    });},
+    currentReportDelivery(id){return deliveryCurrent(id)??null;},
+    buildDeliveryReport(id){return tx(()=>{
+      const d=deliveryCurrent(id);if(!d)return null;return buildMonthlyReport(d.company_id,d.month,'scheduler');
+    });},
+    finishReportDelivery(id,status,result){
+      if(!['enviado','falhou','incerto','cancelado'].includes(status))fail(400,'Estado de entrega inválido.');
+      return tx(()=>{
+        const d=get("SELECT * FROM report_deliveries WHERE id=? AND status='enviando'",id);if(!d)return false;
+        run('UPDATE report_deliveries SET status=?,result=?,updated_at=? WHERE id=?',status,text(result,'Resultado',200),now(),id);
+        audit(d.company_id,'scheduler','entrega_relatorio_'+status,id,{month:d.month,recipient_id:d.recipient_id});return true;
+      });
+    },
+    recoverReportDeliveries(at=new Date()){
+      // Ambiguous prior sends are never automatically retried.
+      for(const d of all("SELECT id FROM report_deliveries WHERE status='enviando' AND updated_at<?",new Date(at.getTime()-30*60000).toISOString()))
+        this.finishReportDelivery(d.id,'incerto','Processo interrompido; verificar entrega antes de reenviar.');
+    },
+    monthlyReport(c,u,month){return tx(()=>{member(c,u,true,'rh');return buildMonthlyReport(c,month,u);});},
     calendar(c,u,{month,memberId}={}){
       return tx(()=>{
         const {admin,worker}=calendarAccess(c,u,memberId);
