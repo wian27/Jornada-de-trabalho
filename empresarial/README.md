@@ -34,7 +34,7 @@ npm start
 
 O UID do RH deve ser previamente confirmado pelo operador autorizado com a pessoa que administra a empresa. A página é servida em http://127.0.0.1:8080 por padrão. O motorista entra com uma conta existente e informa seu identificador ao RH, que cria o convite. A sessão é em memória, sem armazenamento de senha ou refresh token. Reentrada será necessária após recarregar ou expirar o token. A criação de empresa e de primeiro RH é deliberadamente reservada à CLI confiável ou ao Master autorizado pelo servidor.
 
-A variável EMPRESA_DB define um arquivo de banco separado. HOST e PORT controlam a escuta; não exponha diretamente por HTTP público. Para implantação, use HTTPS com proxy, armazenamento persistente, controle de acesso ao host, retenção, backups, limites de acesso e revisão de segurança.
+O comando npm start carrega o arquivo privado .env local, se existir (ignorado no Git); variáveis já definidas no ambiente do servidor prevalecem. A variável EMPRESA_DB define um arquivo de banco separado. HOST e PORT controlam a escuta; não exponha diretamente por HTTP público. Para implantação, use HTTPS com proxy, armazenamento persistente, controle de acesso ao host, retenção, backups, limites de acesso e revisão de segurança.
 
 ## Testes
 
