@@ -44,6 +44,14 @@ jobs:
           java -cp /tmp/jornada-reminder-tests ManualPointReminderPolicyTest
       - name: Build debug APK
         run: gradle --no-daemon --console=plain -p android :app:assembleDebug
+      - name: Verify APK signature and separate test package
+        if: github.ref_name == 'teste/ponto-separado-0.9'
+        run: |
+          APK=android/app/build/outputs/apk/debug/app-debug.apk
+          "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --verbose --print-certs "$APK"
+          "$ANDROID_HOME/build-tools/36.0.0/aapt" dump badging "$APK" | tee /tmp/jornada-apk-badging.txt
+          grep -F "package: name='br.com.wsdevtech.jornada.teste.pontomanual'" /tmp/jornada-apk-badging.txt
+          grep -F "versionName='0.9.1-test'" /tmp/jornada-apk-badging.txt
       - name: Test journey counters in web and packaged Android device code
         env:
           JORNADA_APK_DEVICE: android/app/build/generated/jornadaAssets/www/web-device.js

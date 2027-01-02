@@ -54,3 +54,8 @@ Execute `node --test android/tests/journey-timers.test.cjs`. Os cenários inclue
 - Duração configurável (padrão 5h30), com alertas após a batida em 1h antes, 30 min antes e no limite escolhido. Avisos que resultariam em tempo zero ou negativo são omitidos. A alteração de configuração vale para a próxima batida. Nova batida substitui os lembretes anteriores; há cancelamento manual.
 - Alarmes Android independentes do serviço GPS usam tempo monotônico decorrido e podem funcionar com aplicativo em segundo plano. Exigem autorização de notificações e, para maior precisão, de alarmes exatos. Sem essa última, o sistema usa alarmes aproximados; Android pode atrasá-los ou cancelá-los após forçar parada. Após reinício, são reprogramados usando horário local salvo; atrasos são agrupados no aviso mais relevante. Na web, dependem de página em execução.
 - O lembrete é pessoal, não redefine limites de condução nem serve como comprovação de descanso.
+
+### APK 0.9.1-test — instalação separada
+
+- Identificador exclusivo de teste: `br.com.wsdevtech.jornada.teste.pontomanual`. A versão anterior pode permanecer instalada; este pacote não importa seus dados locais.
+- A validação CI verifica criptograficamente a assinatura APK e confirma o identificador e a versão no manifesto. O código de ponto manual e jornada permanece inalterado.

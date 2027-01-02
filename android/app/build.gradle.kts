@@ -18,11 +18,11 @@ android {
     kotlinOptions { jvmTarget = "17" }
 
     defaultConfig {
-        applicationId = "br.com.wsdevtech.jornada.teste.alertas"
+        applicationId = "br.com.wsdevtech.jornada.teste.pontomanual"
         minSdk = 26
         targetSdk = 35
-        versionCode = 9
-        versionName = "0.9-test"
+        versionCode = 10
+        versionName = "0.9.1-test"
     }
 
     sourceSets["main"].assets.srcDir(layout.buildDirectory.dir("generated/jornadaAssets"))
