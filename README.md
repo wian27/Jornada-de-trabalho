@@ -34,3 +34,11 @@ Sem entrar em uma conta, o histórico fica no armazenamento local do navegador. 
 ## Validação do ponto manual
 
 Execute `node --test android/tests/journey-timers.test.cjs`. Os cenários incluem jornada sem GPS, integração posterior com a detecção automática, amostras atrasadas, reabertura, marcações duplicadas e preservação dos cronômetros de direção. A compilação de teste verifica também o código JavaScript empacotado. O ponto manual é um registro pessoal baseado no relógio do aparelho, não um sistema homologado de ponto eletrônico.
+
+## Espelho de ponto (0.8-test)
+
+- Na versão com conta e no APK, selecione o espelho diário ou mensal e a data de referência. As jornadas que atravessam a meia-noite são divididas pelos dias do calendário no fuso atual do aparelho (identificado no relatório). Os registros antigos não armazenam o fuso individual da marcação.
+- O total de trabalho inclui a direção e o trabalho parado/informado. Intervalos, períodos sem confirmação, sobreposições e tempo entre jornadas ficam separados. O tempo entre jornadas não é prova de descanso, nem dias sem registros provam ausência. Jornadas em andamento são provisórias.
+- O PDF A4 é gerado localmente, sem enviar o relatório a terceiros. No Android, o usuário escolhe o destino no seletor de arquivos; na web, é preparado para download. O histórico sincronizado é guardado separadamente por conta para consulta offline quando houver espaço suficiente.
+- Não há alterações nas regras do Firestore, nem assinatura digital, cálculo legal de extras ou homologação de ponto.
+- Validação automatizada: `node --test android/tests/journey-timers.test.cjs android/tests/point-report.test.mjs`. O workflow verifica os módulos empacotados e compila o APK.

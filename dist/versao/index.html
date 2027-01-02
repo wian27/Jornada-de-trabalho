@@ -66,6 +66,15 @@
 </section>
 <p id="gpsNotice"></p>
 <p id="notificationNotice" hidden>Ative as notificações nas configurações do Android para ouvir os avisos de descanso. <button class="link" id="notificationSettings">Abrir configurações</button></p>
+<section class="panel point-report" aria-labelledby="reportTitle">
+<div class="report-heading"><div><h2 id="reportTitle">Espelho de ponto</h2><p>Consulte as marcações e os totais por dia do calendário.</p></div><button id="reportExport" type="button" class="dark" disabled>Exportar PDF</button></div>
+<div class="report-filters"><label for="reportPeriod">Período<select id="reportPeriod"><option value="day">Diário</option><option value="month">Mensal</option></select></label><label for="reportDate">Data de referência<input id="reportDate" type="date"></label><button id="reportRefresh" type="button">Atualizar</button></div>
+<p id="reportInfo" class="report-info" role="status"></p>
+<div id="reportTotals" class="report-totals"></div>
+<div id="reportRows"></div>
+<p id="reportExportStatus" role="status"></p>
+<p class="report-note">Direção faz parte do trabalho total. Os períodos sem classificação ou sobrepostos ficam separados. Entre jornadas indica apenas o intervalo entre registros, não descanso comprovado. Dias sem registros não comprovam ausência de trabalho. Controle pessoal, não homologado.</p>
+</section>
 <div class="columns">
 <section class="panel">
 <h2>Calcular saída e retorno</h2>

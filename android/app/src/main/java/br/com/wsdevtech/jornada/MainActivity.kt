@@ -10,6 +10,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
+import android.util.Base64
 import android.webkit.JavascriptInterface
 import android.webkit.WebChromeClient
 import android.webkit.WebView
@@ -21,6 +22,9 @@ class MainActivity : Activity() {
     private lateinit var web: WebView
     private var startAfterPermission = false
     private var activityPermissionRequested = false
+    private var pendingReport: ByteArray? = null
+    private val reportRequest = 702
+    private val maxReportBytes = 8 * 1024 * 1024
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -77,7 +81,76 @@ class MainActivity : Activity() {
         startAfterPermission = false
     }
 
+    private fun reportResult(message: String) {
+        if (::web.isInitialized) web.post {
+            web.evaluateJavascript("window.__reportExportResult?.(" + JSONObject.quote(message) + ")", null)
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode != reportRequest) return
+        val bytes = pendingReport
+        pendingReport = null
+        val uri = data?.data
+        if (resultCode != RESULT_OK || uri == null) {
+            reportResult("Salvamento cancelado.")
+            return
+        }
+        if (bytes == null) {
+            reportResult("O relatório não está mais disponível. Gere novamente.")
+            return
+        }
+        Thread {
+            try {
+                val output = contentResolver.openOutputStream(uri, "w") ?: throw IllegalStateException("No output stream")
+                output.use { it.write(bytes) }
+                reportResult("PDF salvo com sucesso.")
+            } catch (_: Exception) {
+                reportResult("Não foi possível salvar o PDF. Tente novamente.")
+            }
+        }.start()
+    }
+
     private inner class NativeBridge {
+        @JavascriptInterface fun saveReportPdf(filename: String, encoded: String) {
+            // Accept only the locally packaged page, a bounded PDF, and a fixed filename pattern.
+            if (!Regex("^Jornada-espelho-[0-9]{4}-[0-9]{2}(-[0-9]{2})?\\.pdf$").matches(filename) ||
+                encoded.length > (maxReportBytes + 2) / 3 * 4) {
+                reportResult("Arquivo inválido ou muito grande. Exporte por dia.")
+                return
+            }
+            val bytes = try { Base64.decode(encoded, Base64.DEFAULT) } catch (_: IllegalArgumentException) { null }
+            if (bytes == null || bytes.size < 8 || bytes.size > maxReportBytes ||
+                String(bytes.copyOfRange(0, 5), Charsets.US_ASCII) != "%PDF-") {
+                reportResult("Arquivo PDF inválido.")
+                return
+            }
+            runOnUiThread {
+                if (web.url != "https://appassets.androidplatform.net/assets/www/index.html") {
+                    reportResult("Exportação disponível apenas no aplicativo.")
+                    return@runOnUiThread
+                }
+                if (pendingReport != null) {
+                    reportResult("Já existe um salvamento em andamento.")
+                    return@runOnUiThread
+                }
+                pendingReport = bytes
+                val intent = Intent(Intent.ACTION_CREATE_DOCUMENT)
+                    .addCategory(Intent.CATEGORY_OPENABLE)
+                    .setType("application/pdf")
+                    .putExtra(Intent.EXTRA_TITLE, filename)
+                try {
+                    @Suppress("DEPRECATION")
+                    startActivityForResult(intent, reportRequest)
+                } catch (_: Exception) {
+                    pendingReport = null
+                    reportResult("Não foi possível abrir o seletor de arquivos.")
+                }
+            }
+        }
+
         @JavascriptInterface fun startTracking(): Boolean {
             runOnUiThread {
                 if (hasLocationPermission() && hasNotificationPermission() &&

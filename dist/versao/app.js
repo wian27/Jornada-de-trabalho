@@ -1,7 +1,9 @@
+import { createPointReportUI } from "./report-ui.js";
 import { deleteAccount, getConfig, listShifts, refreshSession, resetPassword, saveShift, signIn, signUp } from "./account-api.js";
 
 const $ = (id) => document.getElementById(id);
 const device = window.AndroidJornada;
+const pointReport = createPointReportUI();
 const isAndroid = typeof device.notificationSettings === "function";
 const GUEST = "00000000-0000-0000-0000-000000000000";
 const CYCLE_MS = 24 * 60 * 60 * 1000;
@@ -147,7 +149,7 @@ function txt(id, value) {
 
 function saveSession(data) {
   const next = { access_token: data.access_token, refresh_token: data.refresh_token,
-    user: data.user ?? session?.user, expires_at: data.expires_at ?? Date.now() / 1000 + data.expires_in };
+    user: data.user ? { ...data.user, email: data.user.email ?? (data.user.id === session?.user?.id ? session.user.email : undefined) } : session?.user, expires_at: data.expires_at ?? Date.now() / 1000 + data.expires_in };
   if (!next.user?.id || !next.access_token || !next.refresh_token) throw new Error("Sessão inválida.");
   if (!device.saveSession(JSON.stringify(next))) throw new Error("O aparelho não conseguiu salvar a sessão.");
   session = next;
@@ -157,13 +159,15 @@ function show(next) {
   session = next;
   $("access").hidden = !!next;
   $("dashboard").hidden = !next;
-  if (!next) return;
+  if (!next) { pointReport.reset(); return; }
   device.openOwner(next.user.id);
+  cloud = next.guest ? [] : JSON.parse(device.readHistory(next.user.id));
   txt("who", next.user.email ?? "Teste neste aparelho");
   txt("pointStatus", "");
-  $("syncButton").hidden = next.guest;
-  $("deleteOpen").hidden = next.guest;
+  $("syncButton").hidden = next.guest || !config;
+  $("deleteOpen").hidden = next.guest || !config;
   if (next.guest) txt("syncStatus", "Modo local. As jornadas ficam neste aparelho.");
+  else if (!config) txt("syncStatus", "Sem conexão com a configuração. Usando os registros locais disponíveis.");
   historyKey = "";
   render();
   void sync();
@@ -198,7 +202,7 @@ function snapshot() {
 }
 
 async function sync() {
-  if (!session || session.guest || accountBusy) return;
+  if (!session || session.guest || accountBusy || !config) return;
   if (syncing) {
     syncAgain = true;
     return;
@@ -213,13 +217,17 @@ async function sync() {
       await saveShift(config, user, access, shift);
       if (session?.user.id !== user) return;
       readyLocal = [shift, ...readyLocal.filter((row) => row.id !== shift.id)];
-      device.synced(user, shift.id);
+      // Retain a usable offline copy before removing the pending record.
+      const cached = new Map([...cloud, ...readyLocal].map(row => [row.id, row]));
+      if (device.cacheHistory(user, JSON.stringify([...cached.values()]))) device.synced(user, shift.id);
     }
-    cloud = await listShifts(config, user, access);
+    const downloaded = await listShifts(config, user, access);
     if (session?.user.id !== user) return;
+    cloud = downloaded;
+    const cached = device.cacheHistory(user, JSON.stringify(cloud));
     const fetched = new Set(cloud.map((row) => row.id));
     readyLocal = readyLocal.filter((row) => !fetched.has(row.id));
-    txt("syncStatus", "Histórico sincronizado.");
+    txt("syncStatus", cached ? "Histórico sincronizado." : "Histórico sincronizado. Espaço insuficiente para guardar a cópia completa offline.");
   } catch (error) {
     if (session?.user.id !== user) return;
     if (["TOKEN_EXPIRED", "INVALID_REFRESH_TOKEN", "USER_NOT_FOUND"].includes(error.code)) {
@@ -241,7 +249,7 @@ async function sync() {
 function renderHistory(shifts) {
   const filter = selectedHistoryRange();
   const cycles = shifts.flatMap((shift) => buildCycles(shift).filter((cycle) =>
-    (cycle.complete || Number.isFinite(shift.end)) && cycle.start >= filter.start && cycle.start < filter.end));
+    (cycle.complete || Number.isFinite(shift.end)) && cycle.end > filter.start && cycle.start < filter.end));
   const key = JSON.stringify({ cycles: cycles.map((item) => [item.id, item.end, item.totals, item.shift.events]), period: $("historyPeriod").value, date: $("historyDate").value });
   if (key === historyKey) return;
   historyKey = key;
@@ -427,9 +435,11 @@ function render() {
   if (!alert) reachedWebAlert = "";
   $("notificationNotice").hidden = !isAndroid || latest.alerts !== false;
   const distinct = new Map();
+  for (const shift of [...cloud, ...readyLocal, ...(latest.pending ?? [])]) distinct.set(shift.id, shift);
   if (latest.active) distinct.set(latest.active.id, latest.active);
-  for (const shift of [...(latest.pending ?? []), ...readyLocal, ...cloud]) distinct.set(shift.id, shift);
-  renderHistory([...distinct.values()].sort((a, b) => b.start - a.start));
+  const history = [...distinct.values()].sort((a, b) => b.start - a.start);
+  renderHistory(history);
+  pointReport.update({ shifts: history, lastGpsAt: latest.lastGpsAt, owner: session.user.email ?? (session.guest ? "Registro local" : "Conta autenticada") });
 }
 
 async function authAction(signup) {
@@ -559,12 +569,11 @@ if (!config) {
   $("login").hidden = true;
   $("offline").hidden = false;
   txt("accessDescription", "O Firebase ainda não está configurado nesta versão. Você pode testar o GPS e os horários neste aparelho.");
-} else {
-  try {
-    const saved = device.readSession();
-    if (saved) show(JSON.parse(saved));
-  } catch { device.saveSession(""); }
 }
+try {
+  const saved = device.readSession();
+  if (saved) show(JSON.parse(saved));
+} catch { device.saveSession(""); }
 setInterval(render, 1000);
 setInterval(sync, 60000);
 window.addEventListener("online", sync);

@@ -2,7 +2,7 @@ name: APK Android de teste
 
 on:
   push:
-    branches: [main, "teste/ponto-manual-0.7"]
+    branches: [main, "teste/ponto-manual-0.7", "teste/espelho-ponto-0.8"]
     paths:
       - "android/**"
       - ".github/workflows/android-test.yml"
@@ -17,6 +17,9 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -39,7 +42,8 @@ jobs:
       - name: Test journey counters in web and packaged Android device code
         env:
           JORNADA_APK_DEVICE: android/app/build/generated/jornadaAssets/www/web-device.js
-        run: node --test android/tests/journey-timers.test.cjs
+          JORNADA_APK_REPORT_DIR: android/app/build/generated/jornadaAssets/www
+        run: node --test android/tests/journey-timers.test.cjs android/tests/point-report.test.mjs
       - uses: actions/upload-artifact@v4
         with:
           name: Jornada-na-Estrada-APK-teste

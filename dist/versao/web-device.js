@@ -9,6 +9,7 @@ let owner = "", state = {}, watch = null, previous = null, anchor = null, candid
 
 const parse = (value) => JSON.parse(value || "{}");
 const key = (id) => "jornada-cloud-v1:" + id;
+const historyCacheKey = (id) => key(id) + ":history";
 const save = () => { if (owner) localStorage.setItem(key(owner), JSON.stringify(state)); };
 const now = () => Date.now();
 const current = () => state.active?.segments.at(-1);
@@ -245,7 +246,10 @@ window.AndroidJornada = {
   close(id, remove) {
     if (owner !== id) return;
     stop();
-    if (remove) localStorage.removeItem(key(id));
+    if (remove) {
+      localStorage.removeItem(key(id));
+      localStorage.removeItem(historyCacheKey(id));
+    }
     owner = "";
     state = {};
   },
@@ -255,7 +259,7 @@ window.AndroidJornada = {
       events: state.active?.events ?? state.pending?.[0]?.events ?? state.events ?? [],
       metrics: metrics(state.active, window.AndroidJornadaNative || state.active?.events?.some(event =>
         ["manual-start", "manual-pause", "manual-resume-point"].includes(event.kind)) ? now() : (state.last ?? now())),
-      pointBlocked: motionBlocksPoint(),
+      pointBlocked: motionBlocksPoint(), lastGpsAt: state.last ?? null,
       speedKmh: state.speedAt && now() - state.speedAt <= 8000 ? state.speedKmh : null,
       lastTrip: state.lastTrip, pending: state.pending, message });
   },
@@ -351,6 +355,21 @@ window.AndroidJornada = {
     state.active.segments.push({ type: "stopped", start: at, category: "resume-pending" });
     addEvent("manual-resume", at);
     save();
+  },
+  readHistory(id) {
+    if (owner !== id) return "[]";
+    try {
+      const value = localStorage.getItem(historyCacheKey(id));
+      return Array.isArray(JSON.parse(value || "[]")) ? (value || "[]") : "[]";
+    } catch { return "[]"; }
+  },
+  cacheHistory(id, value) {
+    if (owner !== id) return false;
+    try {
+      if (!Array.isArray(JSON.parse(value))) return false;
+      localStorage.setItem(historyCacheKey(id), value);
+      return true;
+    } catch { return false; }
   },
   synced(id, shift) {
     if (owner === id) { state.pending = state.pending?.filter((row) => row.id !== shift); save(); }

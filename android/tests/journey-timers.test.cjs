@@ -359,3 +359,21 @@ test('point controls and schedule calculator use unique identifiers', () => {
     assert.ok(ids.includes(id), 'missing ' + id);
   }
 });
+
+test('cached history is isolated by account, survives reopening and is removed on account deletion', () => {
+  const h = harness();
+  const rows = [{id:'saved',start:100,end:200,segments:[]}];
+  assert.equal(h.device.cacheHistory(id,JSON.stringify(rows)),true);
+  assert.equal(h.device.cacheHistory(id,'{}'),false);
+  assert.equal(h.device.cacheHistory('other',JSON.stringify(rows)),false);
+  h.device.close(id,false);
+  h.device.openOwner('other');
+  assert.equal(h.device.readHistory('other'),'[]');
+  assert.equal(h.device.readHistory(id),'[]');
+  h.device.close('other',false);
+  h.device.openOwner(id);
+  assert.deepEqual(JSON.parse(h.device.readHistory(id)),rows);
+  h.device.close(id,true);
+  h.device.openOwner(id);
+  assert.equal(h.device.readHistory(id),'[]');
+});
