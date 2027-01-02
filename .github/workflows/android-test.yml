@@ -2,7 +2,7 @@ name: APK Android de teste
 
 on:
   push:
-    branches: [main]
+    branches: [main, "teste/ponto-manual-0.7"]
     paths:
       - "android/**"
       - ".github/workflows/android-test.yml"

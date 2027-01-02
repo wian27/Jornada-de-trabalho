@@ -21,14 +21,42 @@ function addEvent(kind, at = now()) {
 function segment(type, start) {
   const last = current();
   if (last?.type === type) return;
-  if (last) last.end = Math.max(last.start, start);
+  // A delayed GPS fix must never create an interval before a recorded point.
+  start = Math.max(state.active.start, last?.start ?? state.active.start, start);
+  if (last) last.end = start;
   state.active.segments.push({ type, start });
+}
+
+function motionBlocksPoint() {
+  return current()?.type === "moving" ||
+    (state.speedAt != null && now() - state.speedAt <= 8000 && state.speedKmh > STOP_KMH);
+}
+
+function setManualCategory(category, at) {
+  const last = current();
+  if (!last) return;
+  // Keep known stopped evidence distinct from work/interval declared without GPS.
+  const type = last.type === "stopped" && state.last != null && at - state.last <= GPS_GAP
+    ? "stopped" : "gap";
+  if (last.type === "stopped" && type === "gap") {
+    const boundary = Math.max(last.start, Math.min(at, state.last ?? last.start));
+    if (boundary < at) {
+      segment("gap", boundary);
+      current().category = last.category;
+      if (last.manual) current().manual = true;
+    }
+  }
+  current().end = Math.max(current().start, at);
+  state.active.segments.push({ type, start: at, category, manual: true });
+  state.manualAt = at;
+  // Invalidate a motion candidate or queued GPS fixes from before the punch.
+  previous = anchor = candidate = motion = null;
 }
 
 function metrics(shift, at = now()) {
   // Every live counter is derived from this journey only, not persisted totals.
   // cycle: since the last confirmed pause; drive: safety warning counter.
-  const counts = { moving: 0, stopped: 0, gap: 0, rest: 0, drive: 0, cycle: 0, reset: false };
+  const counts = { moving: 0, stopped: 0, gap: 0, work: 0, rest: 0, drive: 0, cycle: 0, reset: false };
   let verifiedPause = 0;
   for (const item of shift?.segments ?? []) {
     // Never advance either driving timer past the last accepted GPS evidence.
@@ -40,6 +68,8 @@ function metrics(shift, at = now()) {
     if (item.type === "gap" && window.AndroidJornadaNative && ["stopped", "break", "work", "resume-pending"].includes(item.category)) {
       counts.stopped += duration;
     }
+    if (moving || (item.type === "stopped" && item.category !== "break") ||
+        (item.type === "gap" && ["work", "resume-pending"].includes(item.category))) counts.work += duration;
     if (moving) {
       counts.drive += duration;
       counts.cycle += duration;
@@ -62,8 +92,8 @@ function metrics(shift, at = now()) {
   }
   let pauseStart = null, eventRest = 0;
   for (const item of [...(shift?.events ?? [])].sort((a, b) => a.at - b.at)) {
-    if (item.kind === "pause") pauseStart = item.at;
-    else if (pauseStart !== null && (item.kind === "manual-resume" || item.kind === "auto-resume")) {
+    if (item.kind === "pause" || item.kind === "manual-pause") pauseStart = item.at;
+    else if (pauseStart !== null && ["manual-resume", "manual-resume-point", "auto-resume"].includes(item.kind)) {
       eventRest += Math.max(0, item.at - pauseStart);
       pauseStart = null;
     }
@@ -79,6 +109,9 @@ function gap() {
     const carried = ["break", "work", "resume-pending"].includes(last?.category) ? last.category : (motion ?? (last?.type === "moving" ? "moving" : "stopped"));
     segment("gap", state.last);
     if (current()?.type === "gap" && !current().category) current().category = carried;
+    if (current()?.type === "gap" && last?.manual && ["break", "work", "resume-pending"].includes(carried)) {
+      current().manual = true;
+    }
     save();
   }
   previous = anchor = candidate = motion = null;
@@ -106,7 +139,8 @@ function sample(fix) {
   const coords = fix.coords;
   if (watch === null || !owner || now() - at > GPS_GAP || !Number.isFinite(coords.accuracy) ||
       coords.accuracy > 35 || (state.finishedAt && at <= state.finishedAt) ||
-      (state.last && at < state.last) || (previous && at <= previous)) return;
+      (state.last && at < state.last) || (state.manualAt != null && at < state.manualAt) ||
+      (state.active && at < state.active.start) || (previous && at <= previous)) return;
   if (previous && at - previous > GPS_GAP) gap();
   previous = at;
   let speed = coords.speed;
@@ -170,6 +204,7 @@ function sample(fix) {
     if (change.type === "stopped" && previousSegment?.type === "gap" &&
         ["break", "work", "resume-pending"].includes(previousSegment.category)) {
       current().category = previousSegment.category;
+      if (previousSegment.manual) current().manual = true;
     }
   }
   state.last = at;
@@ -218,7 +253,9 @@ window.AndroidJornada = {
     if (owner !== id) return "{}";
     return JSON.stringify({ wanted: state.wanted, running: watch !== null, active: state.active,
       events: state.active?.events ?? state.pending?.[0]?.events ?? state.events ?? [],
-      metrics: metrics(state.active, window.AndroidJornadaNative ? now() : (state.last ?? now())),
+      metrics: metrics(state.active, window.AndroidJornadaNative || state.active?.events?.some(event =>
+        ["manual-start", "manual-pause", "manual-resume-point"].includes(event.kind)) ? now() : (state.last ?? now())),
+      pointBlocked: motionBlocksPoint(),
       speedKmh: state.speedAt && now() - state.speedAt <= 8000 ? state.speedKmh : null,
       lastTrip: state.lastTrip, pending: state.pending, message });
   },
@@ -230,8 +267,42 @@ window.AndroidJornada = {
     save();
     if (enabled) start(); else stop();
   },
+  startManual(id) {
+    if (owner !== id || state.active || motionBlocksPoint()) return false;
+    const at = now();
+    state.active = { id: crypto.randomUUID(), start: at, segments: [
+      { type: "gap", start: at, category: "work", manual: true }
+    ], events: state.events ?? [] };
+    state.events = [];
+    state.last = at;
+    state.manualAt = at;
+    state.wait = false;
+    previous = anchor = candidate = motion = null;
+    addEvent("manual-start", at);
+    save();
+    return true;
+  },
+  pauseManual(id) {
+    if (owner !== id || !state.active || motionBlocksPoint() || current()?.category === "break") return false;
+    const at = now();
+    setManualCategory("break", at);
+    addEvent("manual-pause", at);
+    save();
+    window.AndroidJornadaNative?.acknowledgePausePrompt?.();
+    return true;
+  },
+  resumeManual(id) {
+    if (owner !== id || !state.active || motionBlocksPoint() || current()?.category !== "break") return false;
+    const at = now();
+    setManualCategory("work", at);
+    addEvent("manual-resume-point", at);
+    save();
+    return true;
+  },
   finish(id) {
-    if (owner !== id || !state.active) return;
+    if (owner !== id || !state.active) return false;
+    const manualShift = state.active.events?.some(event => event.kind === "manual-start");
+    if (manualShift && motionBlocksPoint()) return false;
     const at = now();
     state.wait = current()?.type === "moving" || (current()?.type === "gap" && current().category === "moving");
     gap();
@@ -247,8 +318,15 @@ window.AndroidJornada = {
     (state.pending ??= []).push(state.active);
     state.events = [];
     delete state.active;
+    delete state.manualAt;
+    if (manualShift) {
+      // Ending a manual shift must not silently clock the driver back in.
+      state.wanted = false;
+      stop();
+    }
     save();
     window.AndroidJornadaNative?.acknowledgePausePrompt?.();
+    return true;
   },
   pause(id) {
     if (owner === id && current()?.type === "stopped" && current().category !== "break") {

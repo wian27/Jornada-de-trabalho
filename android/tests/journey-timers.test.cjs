@@ -244,3 +244,118 @@ for (const native of [false, true]) {
     }
   });
 }
+
+for (const native of [false, true]) {
+  const mode = native ? 'APK' : 'web';
+
+  test(mode + ': manual punches without GPS record exact times and never invent direction', () => {
+    const h = harness({ native });
+    h.device.tracking(id, false);
+    assert.equal(h.device.startManual(id), true);
+    assert.equal(h.device.startManual(id), false);
+    assert.equal(h.device.startManual('other'), false);
+    h.at(start + 2 * minute);
+    assert.equal(h.metrics().work, 2 * minute);
+    assert.equal(h.metrics().moving, 0);
+    assert.equal(h.device.pauseManual(id), true);
+    assert.equal(h.device.pauseManual(id), false);
+    h.at(start + 32 * minute);
+    assert.equal(h.metrics().work, 2 * minute);
+    assert.equal(h.metrics().rest, 30 * minute);
+    assert.equal(h.metrics().moving, 0);
+    assert.equal(h.device.resumeManual(id), true);
+    assert.equal(h.device.resumeManual(id), false);
+    h.at(start + 35 * minute);
+    assert.equal(h.device.finish(id), true);
+    assert.equal(h.device.finish(id), false);
+    const shift = h.snapshot().pending[0];
+    assert.equal(shift.start, start);
+    assert.equal(shift.end, start + 35 * minute);
+    assert.equal(shift.metrics.work, 5 * minute);
+    assert.equal(shift.metrics.rest, 30 * minute);
+    assert.equal(shift.metrics.moving, 0);
+    assert.equal(shift.metrics.reset, false);
+    assert.deepEqual(shift.events.filter(e => ['manual-start','manual-pause','manual-resume-point','finish'].includes(e.kind)),
+      [{kind:'manual-start',at:start},{kind:'manual-pause',at:start+2*minute},
+       {kind:'manual-resume-point',at:start+32*minute},{kind:'finish',at:start+35*minute}]);
+    assert.equal(h.snapshot().wanted, false);
+  });
+
+  test(mode + ': GPS can join a manual journey without backdating or duplicating the entry', () => {
+    const h = harness({ native });
+    h.sample(start, 0);
+    h.at(start + 2000);
+    assert.equal(h.device.startManual(id), true);
+    h.sample(start + 1000, 20); // Delayed pre-entry fix.
+    h.sample(start + 4000, 20);
+    h.sample(start + 10000, 20);
+    assert.equal(h.snapshot().active.start, start + 2000);
+    assert.equal(h.metrics().moving, 6000);
+    assert.equal(h.snapshot().active.events.filter(e => e.kind === 'start' || e.kind === 'manual-start').length, 1);
+    assert.equal(h.device.pauseManual(id), false);
+    assert.equal(h.device.finish(id), false);
+    h.sample(start + 12000, 0);
+    h.sample(start + 14000, 0);
+    h.at(start + 15000);
+    assert.equal(h.device.pauseManual(id), true);
+    const active = h.snapshot().active;
+    assert.equal(active.segments.at(-1).start, start + 15000);
+    assert.equal(active.segments.at(-1).category, 'break');
+    assert.equal(h.metrics().work, 13000);
+    // Old fix cannot rewrite a timestamp already marked manually.
+    h.sample(start + 14000, 20);
+    assert.equal(h.snapshot().active.segments.at(-1).start, start + 15000);
+    h.at(start + 18000);
+    assert.equal(h.device.resumeManual(id), true);
+    h.at(start + 19000);
+    assert.equal(h.device.finish(id), true);
+    assert.equal(h.snapshot().wanted, false);
+    h.sample(start + 25000, 20);
+    h.sample(start + 32000, 20);
+    assert.equal(h.snapshot().active, undefined);
+  });
+
+  test(mode + ': manual interval and work survive reopening without GPS', () => {
+    const first = harness({ native });
+    first.device.tracking(id, false);
+    first.device.startManual(id);
+    first.at(start + 10000);
+    first.device.pauseManual(id);
+    const saved = JSON.parse(first.storage.get('jornada-cloud-v1:' + id));
+    const reopened = harness({ native, saved });
+    reopened.device.tracking(id, false);
+    reopened.at(start + 40000);
+    assert.equal(reopened.metrics().work, 10000);
+    assert.equal(reopened.metrics().rest, 30000);
+    assert.equal(reopened.device.resumeManual(id), true);
+    reopened.at(start + 50000);
+    assert.equal(reopened.device.finish(id), true);
+    const shift = reopened.snapshot().pending[0];
+    assert.equal(shift.metrics.work, 20000);
+    assert.equal(shift.metrics.rest, 30000);
+  });
+
+  test(mode + ': manual offline interval does not reset verified driving alert', () => {
+    const h = harness({ native });
+    h.device.startManual(id);
+    h.sample(start + 1000, 20);
+    h.sample(start + 7000, 20);
+    h.sample(start + 9000, 0);
+    h.device.tracking(id, false);
+    h.at(start + 10000);
+    assert.equal(h.device.pauseManual(id), true);
+    h.at(start + 31 * minute);
+    assert.equal(h.metrics().drive, 8000);
+    assert.equal(h.metrics().reset, false);
+    assert.equal(h.metrics().rest, 31 * minute - 10000);
+  });
+}
+
+test('point controls and schedule calculator use unique identifiers', () => {
+  const html = fs.readFileSync(path.join(__dirname, '../../dist/versao/index.html'), 'utf8');
+  const ids = [...html.matchAll(/\bid="([^"]+)"/g)].map(match => match[1]);
+  assert.equal(new Set(ids).size, ids.length);
+  for (const id of ['manualStart', 'break', 'resume', 'finish', 'gpsToggle', 'pointStatus', 'rest', 'restHours']) {
+    assert.ok(ids.includes(id), 'missing ' + id);
+  }
+});

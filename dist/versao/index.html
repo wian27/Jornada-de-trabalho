@@ -16,7 +16,7 @@
 <div class="welcome">
 <p class="eyebrow">DIÁRIO DO MOTORISTA</p>
 <h1>Acompanhe sua jornada na estrada</h1>
-<p>Registre movimento e pausas pelo GPS, acompanhe os tempos da jornada e sincronize jornadas encerradas com sua conta.</p>
+<p>Bata o ponto, acompanhe a direção pelo GPS e consulte suas jornadas.</p>
 <p class="privacy-note">As coordenadas do GPS são usadas somente no aparelho.</p>
 </div>
 <h2 class="access-title">Entre ou crie sua conta</h2>
@@ -41,12 +41,20 @@
 <div><span id="restLabel">Pausa atual</span><strong id="rest">00:00</strong></div>
 </div>
 <p id="hint" role="status"></p>
-<div class="actions"><button class="primary" id="gpsToggle">Iniciar jornada</button><button id="retryGps" hidden>Tentar novamente</button><button id="finish" disabled>Encerrar jornada</button><button id="break" disabled>Confirmar pausa</button><button id="resume" disabled>Retomar jornada</button></div>
+<div class="actions point-actions" aria-label="Registro manual de ponto">
+<button class="primary" id="manualStart" type="button">Bater ponto · entrada</button>
+<button id="break" type="button" disabled>Iniciar intervalo</button>
+<button id="resume" type="button" disabled>Retomar trabalho</button>
+<button id="finish" type="button" disabled>Bater ponto · saída</button>
+</div>
+<p id="pointStatus" role="status"></p>
+<div class="gps-actions"><button id="gpsToggle" type="button">Ativar GPS</button><button id="retryGps" type="button" hidden>Tentar novamente</button></div>
+<p class="details">Com o veículo parado, registre entrada, intervalo, retorno e saída. Ative o GPS para acompanhar a direção ou iniciar automaticamente ao detectar movimento.</p>
 </section>
 <section class="panel cycle-panel" aria-labelledby="cycleTitle">
-<div class="cycle-heading"><div><h2 id="cycleTitle">Ciclo de 24 horas</h2><p>Os períodos são preenchidos conforme o GPS registra direção e paradas.</p></div><strong id="cycleClock">00:00 / 24:00</strong></div>
+<div class="cycle-heading"><div><h2 id="cycleTitle">Ciclo de 24 horas</h2><p>Os períodos são preenchidos pelas marcações de ponto e pela direção registrada no GPS.</p></div><strong id="cycleClock">00:00 / 24:00</strong></div>
 <div id="cycleTimeline" class="cycle-timeline" role="img" aria-label="Períodos registrados no ciclo de 24 horas"><span class="cycle-empty"></span></div>
-<div class="cycle-legend"><span><i class="legend-drive"></i>Direção</span><span><i class="legend-break"></i>Pausa</span><span><i class="legend-other"></i>Parada ou GPS sem confirmação</span></div>
+<div class="cycle-legend"><span><i class="legend-drive"></i>Direção</span><span><i class="legend-break"></i>Pausa</span><span><i class="legend-other"></i>Outros períodos</span><span><i class="legend-work"></i>Trabalho informado</span></div>
 <p id="cycleSummary" class="cycle-summary">O ciclo aparece quando a jornada começar.</p>
 </section>
 <section class="panel activity" aria-labelledby="activityTitle">
@@ -54,7 +62,7 @@
 <div class="pause-prompt" id="pausePrompt" role="alert" hidden><div><strong>Você está parado há mais de 5 minutos.</strong><span>Essa parada é uma pausa?</span></div><div class="pause-prompt-actions"><button class="primary" id="confirmPause" type="button">Sim, é pausa</button><button id="confirmWork" type="button">Não, é trabalho</button></div></div>
 <ul id="activityLog" class="activity-log" aria-live="polite"></ul>
 <div class="activity-totals"><div><span>Horas trabalhadas</span><strong id="activityWork">00:00</strong></div><div><span>Horas de descanso</span><strong id="activityRest">00:00</strong></div></div>
-<p class="activity-note">Totais calculados pelo GPS e pelas pausas confirmadas. Paradas sem pausa confirmada entram como tempo trabalhado.</p>
+<p class="activity-note">Totais pessoais baseados nas marcações e no GPS. Sem sinal, a direção não é estimada. Paradas sem pausa confirmada entram como tempo trabalhado.</p>
 </section>
 <p id="gpsNotice"></p>
 <p id="notificationNotice" hidden>Ative as notificações nas configurações do Android para ouvir os avisos de descanso. <button class="link" id="notificationSettings">Abrir configurações</button></p>
@@ -69,7 +77,7 @@
 <label>Pausas planejadas (min)<input id="pauses" type="number" value="60" min="0" max="1440" required></label>
 </div>
 <label>Saída real <small>opcional</small><input id="actual" type="datetime-local" step="1"></label>
-<label>Descanso entre jornadas (h)<input id="rest" type="number" value="11" min=".5" max="168" step=".5" required></label>
+<label>Descanso entre jornadas (h)<input id="restHours" type="number" value="11" min=".5" max="168" step=".5" required></label>
 <button id="calculate" class="dark" type="button">Calcular horários</button>
 </form>
 <p id="result" class="result" role="status" hidden></p>

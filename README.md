@@ -4,6 +4,10 @@ Aplicativo web progressivo para acompanhar a jornada do motorista pelo GPS do ce
 
 ## Recursos
 
+- Ponto manual (entrada, início do intervalo, retorno, saída) na versão com conta e no APK 0.7-test, mesmo sem confirmação do GPS. Os horários são registrados no aparelho e aparecem no histórico da jornada.
+- A entrada manual não depende de movimento. O GPS pode ser ativado separadamente; ao encerrar uma jornada iniciada manualmente, o rastreamento também é encerrado para impedir nova entrada automática inadvertida.
+- Tempo de trabalho informado sem GPS é separado de direção comprovada; intervalo manual sem confirmação do GPS não reinicia automaticamente o contador de segurança de direção. Use os botões somente com o veículo parado.
+
 - Registro de movimento e paradas a partir da localização do aparelho.
 - Quadro de períodos por ciclo de 24 horas e histórico com filtros por dia, semana, mês e ano.
 - Pergunta após 5 minutos parado se a parada deve ser registrada como pausa ou trabalho; no Android, envia um aviso do sistema ao detectar a parada.
@@ -26,3 +30,7 @@ O módulo Android em `android/` empacota a interface de conta e usa um serviço 
 Para usar GPS e notificações, publique o conteúdo em um endereço HTTPS. No celular, conceda permissão de localização e de notificações. O registro pelo navegador pode ser interrompido quando o sistema suspende o app; mantenha-o aberto durante o monitoramento.
 
 Sem entrar em uma conta, o histórico fica no armazenamento local do navegador. Com uma conta, as jornadas encerradas sincronizam com o Firestore e também podem aguardar no aparelho quando não houver conexão. Os alertas são auxiliares, baseados nos dados recebidos pelo GPS, e não substituem o controle oficial de jornada, o diário de bordo ou a orientação da empresa e do acordo coletivo aplicável.
+
+## Validação do ponto manual
+
+Execute `node --test android/tests/journey-timers.test.cjs`. Os cenários incluem jornada sem GPS, integração posterior com a detecção automática, amostras atrasadas, reabertura, marcações duplicadas e preservação dos cronômetros de direção. A compilação de teste verifica também o código JavaScript empacotado. O ponto manual é um registro pessoal baseado no relógio do aparelho, não um sistema homologado de ponto eletrônico.

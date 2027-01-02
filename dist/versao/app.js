@@ -8,6 +8,15 @@ const CYCLE_MS = 24 * 60 * 60 * 1000;
 const PAUSE_PROMPT_MS = 5 * 60 * 1000;
 const config = await getConfig().catch(() => null);
 const date = new Intl.DateTimeFormat("pt-BR", { dateStyle: "short", timeStyle: "short" });
+const pointDate = new Intl.DateTimeFormat("pt-BR", { dateStyle: "short", timeStyle: "medium" });
+const eventLabels = { "gps-on":"GPS ligado", "gps-off":"GPS desligado",
+  start:"Início da jornada detectado pelo GPS", "manual-start":"Entrada registrada pelo motorista",
+  pause:"Pausa confirmada", "manual-pause":"Início de intervalo registrado pelo motorista",
+  "stop-work":"Parada classificada como trabalho", "auto-pause":"Pausa de 30 min reconhecida automaticamente",
+  "manual-resume":"Retomada marcada pelo motorista", "manual-resume-point":"Retorno ao trabalho registrado pelo motorista",
+  "auto-resume":"Retomada detectada pelo GPS", finish:"Saída registrada pelo motorista" };
+const pointKinds = new Set(["start", "manual-start", "pause", "manual-pause", "stop-work", "auto-pause",
+  "manual-resume", "manual-resume-point", "auto-resume", "finish"]);
 let session;
 let refreshInFlight;
 let syncing = false;
@@ -68,13 +77,14 @@ function buildCycles(shift, now = Date.now()) {
     const cycleEnd = Math.min(start + CYCLE_MS, end);
     const complete = !active || cycleEnd >= start + CYCLE_MS;
     const segments = [];
-    const totals = { moving: 0, breaks: 0, other: 0, gap: 0 };
+    const totals = { moving: 0, breaks: 0, other: 0, gap: 0, work: 0 };
     for (const item of shift.segments ?? []) {
       const itemStart = Math.max(start, item.start);
       const itemEnd = Math.min(cycleEnd, item.end ?? end);
       if (itemEnd <= itemStart) continue;
       const type = item.type === "moving" ? "drive" :
-        (item.category === "break" ? "break" : item.type === "gap" ? "gap" : "other");
+        (item.category === "break" ? "break" : item.category === "work" && item.manual ? "work" :
+          item.type === "gap" ? "gap" : "other");
       const piece = { type, start: itemStart, end: itemEnd };
       const previous = segments.at(-1);
       if (previous?.type === type && previous.end === itemStart) previous.end = itemEnd;
@@ -82,6 +92,7 @@ function buildCycles(shift, now = Date.now()) {
       if (type === "drive") totals.moving += itemEnd - itemStart;
       else if (type === "break") totals.breaks += itemEnd - itemStart;
       else if (type === "gap") totals.gap += itemEnd - itemStart;
+      else if (type === "work") totals.work += itemEnd - itemStart;
       else totals.other += itemEnd - itemStart;
     }
     result.push({ id: `${shift.id ?? shift.start}-cycle-${index}`, index, shift, start, end: cycleEnd,
@@ -92,12 +103,12 @@ function buildCycles(shift, now = Date.now()) {
 
 function appendCycleTimeline(container, cycle) {
   container.replaceChildren();
-  container.setAttribute("aria-label", `Ciclo de 24 horas: direção ${durationLabel(cycle.totals.moving)}, pausa ${durationLabel(cycle.totals.breaks)}, outros períodos ${durationLabel(cycle.totals.other + cycle.totals.gap)}`);
+  container.setAttribute("aria-label", `Ciclo de 24 horas: direção ${durationLabel(cycle.totals.moving)}, pausa ${durationLabel(cycle.totals.breaks)}, outros períodos ${durationLabel(cycle.totals.other + cycle.totals.gap)}, trabalho informado ${durationLabel(cycle.totals.work)}`);
   for (const part of cycle.segments) {
     const block = document.createElement("span");
     block.className = `cycle-${part.type}`;
     block.style.width = `${Math.min(100, (part.end - part.start) / CYCLE_MS * 100)}%`;
-    block.title = `${part.type === "drive" ? "Direção" : part.type === "break" ? "Pausa" : part.type === "gap" ? "GPS sem confirmação" : "Parada"} · ${durationLabel(part.end - part.start)}`;
+    block.title = `${part.type === "drive" ? "Direção" : part.type === "break" ? "Pausa" : part.type === "gap" ? "GPS sem confirmação" : part.type === "work" ? "Trabalho informado" : "Parada"} · ${durationLabel(part.end - part.start)}`;
     container.append(block);
   }
   const remaining = Math.max(0, CYCLE_MS - cycle.elapsed);
@@ -122,7 +133,7 @@ function renderCycle(shift) {
   }
   appendCycleTimeline(timeline, cycle);
   txt("cycleClock", `${time(cycle.elapsed)} / 24:00`);
-  txt("cycleSummary", `Ciclo ${cycle.index + 1} · Direção ${durationLabel(cycle.totals.moving)} · Pausa ${durationLabel(cycle.totals.breaks)} · Outros períodos ${durationLabel(cycle.totals.other + cycle.totals.gap)}${cycle.complete ? " · Ciclo concluído" : " · Em andamento"}`);
+  txt("cycleSummary", `Ciclo ${cycle.index + 1} · Direção ${durationLabel(cycle.totals.moving)} · Pausa ${durationLabel(cycle.totals.breaks)} · Trabalho informado ${durationLabel(cycle.totals.work)} · Outros períodos ${durationLabel(cycle.totals.other + cycle.totals.gap)}${cycle.complete ? " · Ciclo concluído" : " · Em andamento"}`);
 }
 
 function localTime(timestamp, seconds = false) {
@@ -149,6 +160,7 @@ function show(next) {
   if (!next) return;
   device.openOwner(next.user.id);
   txt("who", next.user.email ?? "Teste neste aparelho");
+  txt("pointStatus", "");
   $("syncButton").hidden = next.guest;
   $("deleteOpen").hidden = next.guest;
   if (next.guest) txt("syncStatus", "Modo local. As jornadas ficam neste aparelho.");
@@ -230,7 +242,7 @@ function renderHistory(shifts) {
   const filter = selectedHistoryRange();
   const cycles = shifts.flatMap((shift) => buildCycles(shift).filter((cycle) =>
     (cycle.complete || Number.isFinite(shift.end)) && cycle.start >= filter.start && cycle.start < filter.end));
-  const key = JSON.stringify({ cycles: cycles.map((item) => [item.id, item.end, item.totals]), period: $("historyPeriod").value, date: $("historyDate").value });
+  const key = JSON.stringify({ cycles: cycles.map((item) => [item.id, item.end, item.totals, item.shift.events]), period: $("historyPeriod").value, date: $("historyDate").value });
   if (key === historyKey) return;
   historyKey = key;
   const list = $("history");
@@ -246,9 +258,9 @@ function renderHistory(shifts) {
     row.dataset.id = cycle.id;
     row.open = open.has(cycle.id);
     const summary = document.createElement("summary");
-    summary.textContent = `${date.format(cycle.start)} · Ciclo ${cycle.index + 1} · ${cycle.complete ? "24 horas" : "período final"}`;
+    summary.textContent = `${date.format(cycle.start)} · Ciclo ${cycle.index + 1} · ${cycle.elapsed >= CYCLE_MS ? "24 horas" : "período final"}`;
     const desc = document.createElement("p");
-    desc.textContent = `Direção ${time(cycle.totals.moving)} · Pausa ${time(cycle.totals.breaks)} · Parado ${time(cycle.totals.other)} · GPS sem confirmação ${time(cycle.totals.gap)}`;
+    desc.textContent = `Direção ${time(cycle.totals.moving)} · Pausa ${time(cycle.totals.breaks)} · Trabalho informado ${time(cycle.totals.work)} · Outros períodos ${time(cycle.totals.other)} · GPS sem confirmação ${time(cycle.totals.gap)}`;
     const timeline = document.createElement("div");
     timeline.className = "cycle-timeline";
     timeline.setAttribute("role", "img");
@@ -258,11 +270,25 @@ function renderHistory(shifts) {
     const intervals = document.createElement("ul");
     for (const item of cycle.segments) {
       const line = document.createElement("li");
-      const title = item.type === "drive" ? "Direção" : item.type === "break" ? "Pausa" : item.type === "gap" ? "GPS sem confirmação" : "Parada ou trabalho";
+      const title = item.type === "drive" ? "Direção" : item.type === "break" ? "Pausa" : item.type === "gap" ? "GPS sem confirmação" : item.type === "work" ? "Trabalho informado" : "Parada ou trabalho";
       line.textContent = `${title} · ${date.format(item.start)} → ${date.format(item.end)} · ${time(item.end - item.start)}`;
       intervals.append(line);
     }
     row.append(summary, desc, timeline, span, intervals);
+    const points = (cycle.shift.events ?? []).filter(item => pointKinds.has(item.kind) &&
+      item.at >= cycle.start && (item.at < cycle.end || (cycle.end === cycle.shift.end && item.at === cycle.end)));
+    if (points.length) {
+      const heading = document.createElement("strong");
+      heading.textContent = "Marcações de ponto";
+      const records = document.createElement("ul");
+      records.className = "point-records";
+      for (const item of [...points].sort((a, b) => a.at - b.at)) {
+        const record = document.createElement("li");
+        record.textContent = pointDate.format(item.at) + " · " + eventLabels[item.kind];
+        records.append(record);
+      }
+      row.append(heading, records);
+    }
     if (Number.isFinite(cycle.shift.end) && cycle.end === cycle.shift.end) {
       const use = document.createElement("button");
       use.textContent = "Calcular retorno desta jornada";
@@ -288,7 +314,7 @@ function renderActivity() {
   list.replaceChildren();
   const activityShift = latest.active ?? [...(latest.pending ?? []), ...readyLocal, ...cloud].sort((a,b)=>b.start-a.start)[0];
   const events = [...(activityShift?.events ?? latest.events ?? [])].sort((a,b)=>a.at-b.at);
-  const labels = { "gps-on":"GPS ligado", "gps-off":"GPS desligado", start:"Início da jornada detectado pelo GPS", pause:"Pausa confirmada", "stop-work":"Parada classificada como trabalho", "auto-pause":"Pausa de 30 min reconhecida automaticamente", "manual-resume":"Retomada marcada pelo motorista", "auto-resume":"Retomada detectada pelo GPS", finish:"Jornada encerrada" };
+  const labels = eventLabels;
   if (!events.length) {
     const empty=document.createElement("li"); empty.textContent="Os registros aparecerão quando você iniciar a jornada."; list.append(empty);
   } else {
@@ -339,14 +365,14 @@ function renderActivity() {
   const eventItems = activityShift?.events ?? latest.events ?? [];
   let pauseStart = null, eventRest = 0;
   for (const item of [...eventItems].sort((a,b)=>a.at-b.at)) {
-    if (item.kind === "pause") pauseStart = item.at;
-    else if (pauseStart !== null && (item.kind === "manual-resume" || item.kind === "auto-resume")) {
+    if (item.kind === "pause" || item.kind === "manual-pause") pauseStart = item.at;
+    else if (pauseStart !== null && ["manual-resume", "manual-resume-point", "auto-resume"].includes(item.kind)) {
       eventRest += Math.max(0,item.at-pauseStart); pauseStart = null;
     }
   }
   if (pauseStart !== null) eventRest += Math.max(0,(activityShift?.end ?? Date.now())-pauseStart);
   const rest=Math.max(0,metrics.rest ?? 0,eventRest);
-  txt("activityWork",time(Math.max(0,(metrics.moving ?? 0)+(metrics.stopped ?? 0)-rest)));
+  txt("activityWork",time(metrics.work ?? Math.max(0,(metrics.moving ?? 0)+(metrics.stopped ?? 0)-rest)));
   txt("activityRest",time(rest));
 }
 
@@ -365,8 +391,8 @@ function render() {
   let currentPause = 0;
   for (let i = segments.length - 1; i >= 0; i--) {
     const item = segments[i];
-    const isStopped = item.type === "stopped" && item.category !== "resume-pending";
-    const isGpsGapDuringStop = item.type === "gap" && item.category !== "moving";
+    const isStopped = item.type === "stopped" && !["resume-pending", "work"].includes(item.category);
+    const isGpsGapDuringStop = item.type === "gap" && !["moving", "work", "resume-pending"].includes(item.category);
     if (!isStopped && !isGpsGapDuringStop) break;
     currentPause += Math.max(0, (item.end ?? Date.now()) - item.start);
   }
@@ -374,21 +400,24 @@ function render() {
   $("restLabel").textContent = "Pausa atual";
   renderActivity();
   txt("gps", latest.running ? "GPS monitorando" : latest.wanted ? "GPS aguardando" : "GPS desligado");
-  txt("gpsToggle", latest.wanted ? "Desativar GPS" : "Iniciar jornada");
+  txt("gpsToggle", latest.wanted ? "Desativar GPS" : "Ativar GPS");
   $("retryGps").hidden = !latest.wanted || latest.running;
-  $("finish").disabled = !active;
-  $("break").disabled = !latest.running || current?.type !== "stopped" || current.category === "break";
-  $("resume").disabled = !latest.running || current?.type !== "stopped" || current.category !== "break";
+  $("manualStart").disabled = !!active || latest.pointBlocked;
+  $("finish").disabled = !active || latest.pointBlocked;
+  $("break").disabled = !active || latest.pointBlocked || current?.category === "break";
+  $("resume").disabled = !active || latest.pointBlocked || current?.category !== "break";
   const stopped = current?.type === "stopped";
   const gap = current?.type === "gap";
   const drive = metrics.drive ?? 0;
   const alert = drive >= 330 * 60000 ? "Você atingiu 5h30 de direção registrada. Pare assim que for seguro." :
     drive >= 300 * 60000 ? "Faltam até 30 min para 5h30. Procure um local seguro." :
     drive >= 270 * 60000 ? "Falta até 1h para 5h30. Planeje a parada." : "";
-  txt("hint", latest.message || (gap ? "GPS sem confirmação. A lacuna fica no histórico." :
+  txt("hint", latest.message || (gap && current?.category === "break" ? "Intervalo registrado. GPS sem confirmação." :
+    gap && current?.manual && current?.category === "work" ? "Trabalho informado pelo motorista. Direção ainda sem confirmação do GPS." :
+    gap ? "GPS sem confirmação. A lacuna fica no histórico." :
     stopped && current.category === "break" ? "Pausa confirmada. Cronômetro do ciclo zerado; os avisos de direção são reiniciados após 30 min de pausa registrada." :
     alert || (stopped ? "Parada atual. Confirme uma pausa ou aguarde o reconhecimento após 30 min." :
-    active ? "Em movimento" : "O registro começa quando o GPS confirma movimento.")));
+    active ? "Em movimento" : "Bata o ponto de entrada ou ative o GPS para início automático.")));
   if (!isAndroid && alert && reachedWebAlert !== alert && latest.running) {
     reachedWebAlert = alert;
     if (typeof Notification !== "undefined" && Notification.permission === "granted") {
@@ -442,14 +471,26 @@ $("gpsToggle").onclick = () => {
       Notification.permission === "default") void Notification.requestPermission().catch(() => {});
 };
 $("retryGps").onclick = () => device.tracking(session.user.id, true);
+function recordPoint(action, description) {
+  if (!session || !device[action](session.user.id)) {
+    txt("pointStatus", "Não foi possível registrar. Confira a jornada e mantenha o veículo parado.");
+    render();
+    return false;
+  }
+  txt("pointStatus", description + " · " + pointDate.format(Date.now()));
+  render();
+  return true;
+}
+$("manualStart").onclick = () => recordPoint("startManual", "Entrada registrada");
 $("finish").onclick = () => {
-  if (!latest.active || !confirm("Encerrar a jornada agora? O monitoramento GPS continua ativo.")) return;
-  const id = session.user.id;
-  device.finish(id);
-  setTimeout(() => { if (session?.user.id === id) { render(); void sync(); } }, 400);
+  if (!latest.active) return;
+  const manual = latest.active.events?.some(event => event.kind === "manual-start");
+  if (!confirm(manual ? "Registrar a saída e encerrar o monitoramento GPS?" :
+      "Registrar a saída agora? O GPS continuará ativo para detectar nova jornada.")) return;
+  if (recordPoint("finish", "Saída registrada")) void sync();
 };
-$("break").onclick = () => device.pause(session.user.id);
-$("resume").onclick = () => device.resume(session.user.id);
+$("break").onclick = () => recordPoint("pauseManual", "Início do intervalo registrado");
+$("resume").onclick = () => recordPoint("resumeManual", "Retorno registrado");
 $("confirmPause").onclick = () => device.pause(session.user.id);
 $("confirmWork").onclick = () => device.classifyStop(session.user.id, "work");
 for (const id of ["historyPeriod", "historyDate"]) {
@@ -492,8 +533,8 @@ function calculateSchedule() {
     txt("result", "Confira os horários: a saída real deve ser igual ou posterior ao início.");
     return;
   }
-  const returnAt = Math.ceil(((actual ?? planned) + $("rest").valueAsNumber * 3600000) / 60000) * 60000;
-  txt("result", `Saída planejada: ${date.format(planned)}\n${actual === null ? "Retorno estimado" : "Retorno após a saída real"}: ${date.format(returnAt)}\nDescanso entre jornadas aplicado: ${$("rest").valueAsNumber} h`);
+  const returnAt = Math.ceil(((actual ?? planned) + $("restHours").valueAsNumber * 3600000) / 60000) * 60000;
+  txt("result", `Saída planejada: ${date.format(planned)}\n${actual === null ? "Retorno estimado" : "Retorno após a saída real"}: ${date.format(returnAt)}\nDescanso entre jornadas aplicado: ${$("restHours").valueAsNumber} h`);
 }
 $("calculator").addEventListener("submit", (event) => { event.preventDefault(); calculateSchedule(); });
 $("calculate").addEventListener("click", calculateSchedule);
@@ -502,7 +543,7 @@ $("entry").value = localTime(Date.now());
 $("historyDate").value = localDateKey(Date.now());
 txt("gpsNotice", isAndroid ?
   "O Android mantém o GPS ativo com uma notificação, inclusive com a tela apagada. Confirme a pausa somente quando estiver descansando, com o caminhão parado." :
-  "Na web, mantenha a página visível durante o registro. A versão Android usa GPS em segundo plano.");
+  "Na web, mantenha a página visível para acompanhamento do GPS. O ponto manual também funciona sem sinal de GPS enquanto a página estiver disponível.");
 if (config?.accountUrl?.startsWith("https://")) {
   $("footer").hidden = false;
   $("privacy").onclick = () => device.openAccountPage(new URL("privacidade.html", config.accountUrl).href);
