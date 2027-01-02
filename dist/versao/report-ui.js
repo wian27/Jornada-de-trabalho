@@ -52,12 +52,12 @@ export function createPointReportUI() {
           stats.append(element("dt", label), element("dd", duration(day.totals[key])));
         }
         detail.append(stats);
-        detail.append(element("h3", "Marcações de ponto"));
+        detail.append(element("h3", "Eventos da jornada"));
         if (day.marks.length) {
           const marks = element("ul", null, "report-marks");
           for (const mark of day.marks) marks.append(element("li", markTime(mark.at) + " · " + POINT_LABELS[mark.kind]));
           detail.append(marks);
-        } else detail.append(element("p", "Nenhuma nova marcação neste dia."));
+        } else detail.append(element("p", "Nenhum novo evento neste dia."));
         if (day.intervals.length) {
           detail.append(element("h3", "Períodos"));
           const intervals = element("ul", null, "report-intervals");
@@ -85,7 +85,7 @@ export function createPointReportUI() {
     try { draw(calculate(now)); }
     catch (error) {
       report = null; $("reportExport").disabled = true;
-      $("reportInfo").textContent = error.message || "Não foi possível preparar o espelho.";
+      $("reportInfo").textContent = error.message || "Não foi possível preparar o relatório.";
       $("reportTotals").replaceChildren(); $("reportRows").replaceChildren();
     }
   }
@@ -106,7 +106,7 @@ export function createPointReportUI() {
       draw(calculate());
       if (!report.hasData) return;
       const bytes = makeReportPdf(report);
-      const filename = "Jornada-espelho-" + report.fileKey + ".pdf";
+      const filename = "Jornada-relatorio-" + report.fileKey + ".pdf";
       if (typeof window.AndroidJornadaNative?.saveReportPdf === "function") {
         exporting = true; $("reportExport").disabled = true;
         status("Escolha onde salvar o PDF.");

@@ -4,9 +4,8 @@ Aplicativo web progressivo para acompanhar a jornada do motorista pelo GPS do ce
 
 ## Recursos
 
-- Ponto manual (entrada, início do intervalo, retorno, saída) na versão com conta e no APK 0.7-test, mesmo sem confirmação do GPS. Os horários são registrados no aparelho e aparecem no histórico da jornada.
-- A entrada manual não depende de movimento. O GPS pode ser ativado separadamente; ao encerrar uma jornada iniciada manualmente, o rastreamento também é encerrado para impedir nova entrada automática inadvertida.
-- Tempo de trabalho informado sem GPS é separado de direção comprovada; intervalo manual sem confirmação do GPS não reinicia automaticamente o contador de segurança de direção. Use os botões somente com o veículo parado.
+- Ponto manual independente (0.9-test): data, hora e localização obtida por uma única solicitação. Sem GPS confirmado, preserva o horário com a identificação da ausência de localização. Nenhuma mudança nos cronômetros ou eventos da jornada.
+- A jornada começa automaticamente pelo GPS, com classificação de pausas e encerramento mantidos. Registros de jornadas iniciadas manualmente nas versões 0.7/0.8 continuam consultáveis como histórico de jornada, sem conversão em batidas de ponto. Use os botões somente com o veículo parado.
 
 - Registro de movimento e paradas a partir da localização do aparelho.
 - Quadro de períodos por ciclo de 24 horas e histórico com filtros por dia, semana, mês e ano.
@@ -42,3 +41,16 @@ Execute `node --test android/tests/journey-timers.test.cjs`. Os cenários inclue
 - O PDF A4 é gerado localmente, sem enviar o relatório a terceiros. No Android, o usuário escolhe o destino no seletor de arquivos; na web, é preparado para download. O histórico sincronizado é guardado separadamente por conta para consulta offline com limite de armazenamento; a cópia offline pode ser parcial e prioriza registros recentes. O histórico completo continua na conta sincronizada.
 - Não há alterações nas regras do Firestore, nem assinatura digital, cálculo legal de extras ou homologação de ponto.
 - Validação automatizada: `node --test android/tests/journey-timers.test.cjs android/tests/point-report.test.mjs`. O workflow verifica os módulos empacotados e compila o APK.
+
+## Ponto manual separado (0.9-test)
+
+- O botão registra imediatamente o relógio do dispositivo; a localização é solicitada uma única vez, por até 20 segundos. A marcação mantém seu fuso original; uma localização não confirmada é explicitada, nunca substituída por uma posição antiga.
+- Histórico independente, filtrável por data, local e isolado por conta. A localização não é sincronizada; nenhuma mudança no Firestore. Os relatórios e PDF existentes continuam sendo exclusivamente da jornada.
+- O fluxo Android solicita apenas localização para bater ponto e não chama o serviço contínuo, não modifica alertas, nem grava na fila de leituras da jornada.
+- Testes: `node --test android/tests/journey-timers.test.cjs android/tests/point-report.test.mjs android/tests/manual-point.test.mjs`. O teste em dispositivo físico ainda é necessário.
+
+### Lembretes do ponto manual
+
+- Duração configurável (padrão 5h30), com alertas após a batida em 1h antes, 30 min antes e no limite escolhido. Avisos que resultariam em tempo zero ou negativo são omitidos. A alteração de configuração vale para a próxima batida. Nova batida substitui os lembretes anteriores; há cancelamento manual.
+- Alarmes Android independentes do serviço GPS usam tempo monotônico decorrido e podem funcionar com aplicativo em segundo plano. Exigem autorização de notificações e, para maior precisão, de alarmes exatos. Sem essa última, o sistema usa alarmes aproximados; Android pode atrasá-los ou cancelá-los após forçar parada. Após reinício, são reprogramados usando horário local salvo; atrasos são agrupados no aviso mais relevante. Na web, dependem de página em execução.
+- O lembrete é pessoal, não redefine limites de condução nem serve como comprovação de descanso.

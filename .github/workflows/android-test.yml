@@ -2,7 +2,7 @@ name: APK Android de teste
 
 on:
   push:
-    branches: [main, "teste/ponto-manual-0.7", "teste/espelho-ponto-0.8"]
+    branches: [main, "teste/ponto-manual-0.7", "teste/espelho-ponto-0.8", "teste/ponto-separado-0.9"]
     paths:
       - "android/**"
       - ".github/workflows/android-test.yml"
@@ -37,13 +37,18 @@ jobs:
           mkdir -p /tmp/jornada-pause-tests
           javac -d /tmp/jornada-pause-tests android/app/src/main/java/br/com/wsdevtech/jornada/PausePromptPolicy.java android/tests/PausePromptPolicyTest.java
           java -cp /tmp/jornada-pause-tests PausePromptPolicyTest
+      - name: Test configurable point reminder timing policy
+        run: |
+          mkdir -p /tmp/jornada-reminder-tests
+          javac -d /tmp/jornada-reminder-tests android/app/src/main/java/br/com/wsdevtech/jornada/ManualPointReminderPolicy.java android/tests/ManualPointReminderPolicyTest.java
+          java -cp /tmp/jornada-reminder-tests ManualPointReminderPolicyTest
       - name: Build debug APK
         run: gradle --no-daemon --console=plain -p android :app:assembleDebug
       - name: Test journey counters in web and packaged Android device code
         env:
           JORNADA_APK_DEVICE: android/app/build/generated/jornadaAssets/www/web-device.js
           JORNADA_APK_REPORT_DIR: android/app/build/generated/jornadaAssets/www
-        run: node --test android/tests/journey-timers.test.cjs android/tests/point-report.test.mjs
+        run: node --test android/tests/journey-timers.test.cjs android/tests/point-report.test.mjs android/tests/manual-point.test.mjs
       - uses: actions/upload-artifact@v4
         with:
           name: Jornada-na-Estrada-APK-teste

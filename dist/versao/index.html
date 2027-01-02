@@ -16,7 +16,7 @@
 <div class="welcome">
 <p class="eyebrow">DIÁRIO DO MOTORISTA</p>
 <h1>Acompanhe sua jornada na estrada</h1>
-<p>Bata o ponto, acompanhe a direção pelo GPS e consulte suas jornadas.</p>
+<p>Registre seu ponto manual ou acompanhe sua jornada de direção pelo GPS.</p>
 <p class="privacy-note">As coordenadas do GPS são usadas somente no aparelho.</p>
 </div>
 <h2 class="access-title">Entre ou crie sua conta</h2>
@@ -31,6 +31,39 @@
 <p id="accessStatus" role="status"></p>
 </section>
 <div id="dashboard" hidden>
+<nav class="mode-tabs" aria-label="Tipo de registro">
+<button id="modeJourney" type="button" aria-controls="journeyPanel" aria-pressed="true">Jornada na Estrada</button>
+<button id="modeManual" type="button" aria-controls="manualPointPanel" aria-pressed="false">Ponto manual</button>
+</nav>
+<section id="manualPointPanel" class="panel manual-point-panel" aria-labelledby="manualPointTitle" hidden>
+<h1 id="manualPointTitle">Ponto manual</h1>
+<p>Registre a data, a hora e a localização do momento. Não inicia nem encerra a jornada pelo GPS.</p>
+<button id="manualPunch" class="primary" type="button">Bater ponto</button>
+<p id="manualPointStatus" role="status" aria-live="polite"></p>
+<p class="manual-point-note">Use somente quando estiver parado. Os pontos ficam neste aparelho. Se não houver localização disponível, o horário é mantido e a ausência do GPS é indicada.</p>
+<section class="manual-reminders" aria-labelledby="manualReminderTitle">
+<h2 id="manualReminderTitle">Lembrete para bater ponto novamente</h2>
+<div class="manual-reminder-fields">
+<label>Horas<input id="manualReminderHours" type="number" min="0" max="168" step="1" value="5" required inputmode="numeric"></label>
+<label>Minutos<input id="manualReminderMinutes" type="number" min="0" max="59" step="1" value="30" required inputmode="numeric"></label>
+<button id="manualReminderSave" type="button">Salvar</button>
+</div>
+<p id="manualReminderPreview"></p>
+<p id="manualReminderConfigStatus" role="status"></p>
+<p id="manualReminderStatus" aria-live="polite"></p>
+<p id="manualReminderPermissions"></p>
+<div class="manual-reminder-buttons">
+<button type="button" id="manualReminderNotify" hidden>Permitir notificações</button>
+<button type="button" id="manualReminderExact" hidden>Permitir alarmes exatos</button>
+<button type="button" id="manualReminderStop" hidden>Cancelar lembretes atuais</button>
+</div>
+</section>
+<div class="manual-point-history-heading"><h2>Histórico de pontos</h2><span id="manualPointCount"></span></div>
+<div class="manual-point-filter"><label for="manualPointDate">Data do ponto<input id="manualPointDate" type="date"></label><button id="manualPointClearDate" type="button">Todas as datas</button></div>
+<div id="manualPointHistory"></div>
+<button id="manualPointMore" type="button" hidden>Ver mais pontos</button>
+</section>
+<div id="journeyPanel">
 <section class="hero">
 <div class="topline"><div><p class="eyebrow">DIÁRIO DO MOTORISTA</p><h1>Minha jornada</h1></div><span class="badge" id="gps">GPS desligado</span></div>
 <p id="who"></p>
@@ -41,18 +74,17 @@
 <div><span id="restLabel">Pausa atual</span><strong id="rest">00:00</strong></div>
 </div>
 <p id="hint" role="status"></p>
-<div class="actions point-actions" aria-label="Registro manual de ponto">
-<button class="primary" id="manualStart" type="button">Bater ponto · entrada</button>
+<div class="actions point-actions" aria-label="Controles da jornada">
 <button id="break" type="button" disabled>Iniciar intervalo</button>
 <button id="resume" type="button" disabled>Retomar trabalho</button>
-<button id="finish" type="button" disabled>Bater ponto · saída</button>
+<button id="finish" type="button" disabled>Encerrar jornada</button>
 </div>
 <p id="pointStatus" role="status"></p>
 <div class="gps-actions"><button id="gpsToggle" type="button">Ativar GPS</button><button id="retryGps" type="button" hidden>Tentar novamente</button></div>
-<p class="details">Com o veículo parado, registre entrada, intervalo, retorno e saída. Ative o GPS para acompanhar a direção ou iniciar automaticamente ao detectar movimento.</p>
+<p class="details">Ative o GPS para detectar o início da jornada automaticamente. Com o veículo parado, confirme intervalos, retomadas e encerramento.</p>
 </section>
 <section class="panel cycle-panel" aria-labelledby="cycleTitle">
-<div class="cycle-heading"><div><h2 id="cycleTitle">Ciclo de 24 horas</h2><p>Os períodos são preenchidos pelas marcações de ponto e pela direção registrada no GPS.</p></div><strong id="cycleClock">00:00 / 24:00</strong></div>
+<div class="cycle-heading"><div><h2 id="cycleTitle">Ciclo de 24 horas</h2><p>Os períodos são preenchidos pela direção registrada no GPS e pelas classificações da jornada.</p></div><strong id="cycleClock">00:00 / 24:00</strong></div>
 <div id="cycleTimeline" class="cycle-timeline" role="img" aria-label="Períodos registrados no ciclo de 24 horas"><span class="cycle-empty"></span></div>
 <div class="cycle-legend"><span><i class="legend-drive"></i>Direção</span><span><i class="legend-break"></i>Pausa</span><span><i class="legend-other"></i>Outros períodos</span><span><i class="legend-work"></i>Trabalho informado</span></div>
 <p id="cycleSummary" class="cycle-summary">O ciclo aparece quando a jornada começar.</p>
@@ -62,12 +94,12 @@
 <div class="pause-prompt" id="pausePrompt" role="alert" hidden><div><strong>Você está parado há mais de 5 minutos.</strong><span>Essa parada é uma pausa?</span></div><div class="pause-prompt-actions"><button class="primary" id="confirmPause" type="button">Sim, é pausa</button><button id="confirmWork" type="button">Não, é trabalho</button></div></div>
 <ul id="activityLog" class="activity-log" aria-live="polite"></ul>
 <div class="activity-totals"><div><span>Horas trabalhadas</span><strong id="activityWork">00:00</strong></div><div><span>Horas de descanso</span><strong id="activityRest">00:00</strong></div></div>
-<p class="activity-note">Totais pessoais baseados nas marcações e no GPS. Sem sinal, a direção não é estimada. Paradas sem pausa confirmada entram como tempo trabalhado.</p>
+<p class="activity-note">Totais pessoais baseados no registro da jornada e no GPS. Sem sinal, a direção não é estimada. Paradas sem pausa confirmada entram como tempo trabalhado.</p>
 </section>
 <p id="gpsNotice"></p>
 <p id="notificationNotice" hidden>Ative as notificações nas configurações do Android para ouvir os avisos de descanso. <button class="link" id="notificationSettings">Abrir configurações</button></p>
 <section class="panel point-report" aria-labelledby="reportTitle">
-<div class="report-heading"><div><h2 id="reportTitle">Espelho de ponto</h2><p>Consulte as marcações e os totais por dia do calendário.</p></div><button id="reportExport" type="button" class="dark" disabled>Exportar PDF</button></div>
+<div class="report-heading"><div><h2 id="reportTitle">Relatório da jornada</h2><p>Consulte os eventos e os totais da jornada por dia do calendário.</p></div><button id="reportExport" type="button" class="dark" disabled>Exportar PDF</button></div>
 <div class="report-filters"><label for="reportPeriod">Período<select id="reportPeriod"><option value="day">Diário</option><option value="month">Mensal</option></select></label><label for="reportDate">Data de referência<input id="reportDate" type="date"></label><button id="reportRefresh" type="button">Atualizar</button></div>
 <p id="reportInfo" class="report-info" role="status"></p>
 <div id="reportTotals" class="report-totals"></div>
@@ -99,12 +131,13 @@
 <div id="history"></div>
 </section>
 </div>
+</div>
 <section class="panel account">
 <h2>Conta</h2>
-<p>Sincronizamos horários e duração dos períodos com sua conta. As coordenadas do GPS são usadas no aparelho para detectar movimento.</p>
+<p>Sincronizamos horários e duração dos períodos com sua conta. As coordenadas do monitoramento GPS e do ponto manual ficam no aparelho. Os pontos manuais não são sincronizados.</p>
 <div class="actions"><button id="logout">Sair</button><button id="deleteOpen">Excluir conta</button></div>
 <form id="deleteForm" hidden>
-<p>Isso apaga sua conta e as jornadas sincronizadas. Se você usa o app em outros aparelhos, limpe os dados locais nesses aparelhos.</p>
+<p>Isso apaga sua conta, as jornadas sincronizadas e os pontos manuais locais desta conta. Se você usa o app em outros aparelhos, limpe os dados locais nesses aparelhos.</p>
 <label>Confirme sua senha<input id="deletePassword" type="password" autocomplete="current-password" required maxlength="72"></label>
 <div class="actions"><button class="danger">Excluir definitivamente</button><button id="cancelDelete" type="button">Cancelar</button></div>
 </form>

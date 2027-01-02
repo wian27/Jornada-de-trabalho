@@ -1,11 +1,11 @@
 // Reporting is deliberately separate from the live GPS/point state machine.
 // All durations are integer milliseconds; calendar boundaries use the device time zone.
 export const POINT_LABELS = Object.freeze({
-  start: "Entrada detectada pelo GPS", "manual-start": "Entrada manual",
+  start: "Entrada detectada pelo GPS", "manual-start": "Início informado (versão anterior)",
   pause: "Pausa confirmada", "manual-pause": "Início de intervalo manual",
   "stop-work": "Parada classificada como trabalho", "auto-pause": "Pausa reconhecida automaticamente",
   "manual-resume": "Retorno manual", "manual-resume-point": "Retorno ao trabalho manual",
-  "auto-resume": "Retomada detectada pelo GPS", finish: "Saída registrada",
+  "auto-resume": "Retomada detectada pelo GPS", finish: "Jornada encerrada",
   "legacy-start": "Início registrado no histórico", "legacy-end": "Fim registrado no histórico"
 });
 export const INTERVAL_LABELS = Object.freeze({

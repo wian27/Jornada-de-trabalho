@@ -147,7 +147,7 @@ test("daily and monthly PDFs contain complete valid cross-reference offsets", ()
       const offset=Number(lines[i].slice(0,10));
       assert.equal(body.slice(offset,offset+String(i+1).length+6),(i+1)+" 0 obj");
     }
-    assert.match(body,/Espelho de ponto/);
+    assert.match(body,/Relat\\363rio da jornada/);
     assert.match(body,/Motorista \\\(teste\\\)/);
     assert.match(body,/In\\355cio registrado no hist\\363rico/);
     if(period==="month") { assert.match(body,/31\/01\/2027/); assert.ok(Number(/\/Count (\d+)/.exec(body)[1])>1); }
@@ -187,7 +187,7 @@ test("UI produces PDF bytes and reports native save result",async()=>{
     ui.update({shifts:[shift("a",time(1,8),time(1,9),[seg("moving",time(1,8),time(1,9))])],owner:"Teste"});
     assert.equal(document.getElementById("reportExport").disabled,false);
     document.getElementById("reportExport").onclick();
-    assert.equal(saved.length,1);assert.equal(saved[0].filename,"Jornada-espelho-2027-01-01.pdf");
+    assert.equal(saved.length,1);assert.equal(saved[0].filename,"Jornada-relatorio-2027-01-01.pdf");
     assert.ok(Buffer.from(saved[0].data,"base64").toString("ascii").startsWith("%PDF-"));
     assert.equal(document.getElementById("reportExport").disabled,true);
     window.__reportExportResult("PDF salvo com sucesso.");
@@ -200,7 +200,7 @@ test("UI produces PDF bytes and reports native save result",async()=>{
 test("packaged APK reporting modules match the tested sources",()=>{
   const directory=process.env.JORNADA_APK_REPORT_DIR;
   if(!directory) return;
-  for(const file of ["point-report.js","report-pdf.js","report-ui.js"]){
+  for(const file of ["point-report.js","report-pdf.js","report-ui.js","manual-point.js","manual-point-ui.js","manual-reminders.js"]){
     assert.deepEqual(readFileSync(resolve(directory,file)),readFileSync(new URL("../../dist/versao/"+file,import.meta.url)));
   }
 });

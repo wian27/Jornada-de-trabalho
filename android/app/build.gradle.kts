@@ -21,8 +21,8 @@ android {
         applicationId = "br.com.wsdevtech.jornada.teste.alertas"
         minSdk = 26
         targetSdk = 35
-        versionCode = 8
-        versionName = "0.8-test"
+        versionCode = 9
+        versionName = "0.9-test"
     }
 
     sourceSets["main"].assets.srcDir(layout.buildDirectory.dir("generated/jornadaAssets"))

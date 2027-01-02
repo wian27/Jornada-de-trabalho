@@ -355,7 +355,7 @@ test('point controls and schedule calculator use unique identifiers', () => {
   const html = fs.readFileSync(path.join(__dirname, '../../dist/versao/index.html'), 'utf8');
   const ids = [...html.matchAll(/\bid="([^"]+)"/g)].map(match => match[1]);
   assert.equal(new Set(ids).size, ids.length);
-  for (const id of ['manualStart', 'break', 'resume', 'finish', 'gpsToggle', 'pointStatus', 'rest', 'restHours']) {
+  for (const id of ['manualPunch', 'break', 'resume', 'finish', 'gpsToggle', 'pointStatus', 'rest', 'restHours']) {
     assert.ok(ids.includes(id), 'missing ' + id);
   }
 });

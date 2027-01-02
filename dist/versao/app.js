@@ -1,9 +1,19 @@
+import { createManualPointUI } from "./manual-point-ui.js";
 import { createPointReportUI } from "./report-ui.js";
 import { deleteAccount, getConfig, listShifts, refreshSession, resetPassword, saveShift, signIn, signUp } from "./account-api.js";
 
 const $ = (id) => document.getElementById(id);
 const device = window.AndroidJornada;
 const pointReport = createPointReportUI();
+const manualPoint = createManualPointUI();
+function selectMode(manual) {
+  $("modeJourney").setAttribute("aria-pressed", String(!manual));
+  $("modeManual").setAttribute("aria-pressed", String(manual));
+  $("journeyPanel").hidden = manual;
+  $("manualPointPanel").hidden = !manual;
+}
+$("modeJourney").onclick = () => selectMode(false);
+$("modeManual").onclick = () => selectMode(true);
 const isAndroid = typeof device.notificationSettings === "function";
 const GUEST = "00000000-0000-0000-0000-000000000000";
 const CYCLE_MS = 24 * 60 * 60 * 1000;
@@ -12,11 +22,11 @@ const config = await getConfig().catch(() => null);
 const date = new Intl.DateTimeFormat("pt-BR", { dateStyle: "short", timeStyle: "short" });
 const pointDate = new Intl.DateTimeFormat("pt-BR", { dateStyle: "short", timeStyle: "medium" });
 const eventLabels = { "gps-on":"GPS ligado", "gps-off":"GPS desligado",
-  start:"Início da jornada detectado pelo GPS", "manual-start":"Entrada registrada pelo motorista",
+  start:"Início da jornada detectado pelo GPS", "manual-start":"Início informado (versão anterior)",
   pause:"Pausa confirmada", "manual-pause":"Início de intervalo registrado pelo motorista",
   "stop-work":"Parada classificada como trabalho", "auto-pause":"Pausa de 30 min reconhecida automaticamente",
   "manual-resume":"Retomada marcada pelo motorista", "manual-resume-point":"Retorno ao trabalho registrado pelo motorista",
-  "auto-resume":"Retomada detectada pelo GPS", finish:"Saída registrada pelo motorista" };
+  "auto-resume":"Retomada detectada pelo GPS", finish:"Jornada encerrada pelo motorista" };
 const pointKinds = new Set(["start", "manual-start", "pause", "manual-pause", "stop-work", "auto-pause",
   "manual-resume", "manual-resume-point", "auto-resume", "finish"]);
 let session;
@@ -159,8 +169,10 @@ function show(next) {
   session = next;
   $("access").hidden = !!next;
   $("dashboard").hidden = !next;
-  if (!next) { pointReport.reset(); return; }
+  if (!next) { pointReport.reset(); manualPoint.reset(); return; }
   device.openOwner(next.user.id);
+  manualPoint.open(next.user.id);
+  selectMode(false);
   cloud = next.guest ? [] : JSON.parse(device.readHistory(next.user.id));
   txt("who", next.user.email ?? "Teste neste aparelho");
   txt("pointStatus", "");
@@ -187,6 +199,7 @@ async function token() {
 }
 
 function clearAccount(removeLocal = false) {
+  if (removeLocal) manualPoint.erase(session.user.id);
   device.close(session.user.id, removeLocal);
   device.saveSession("");
   cloud = [];
@@ -288,7 +301,7 @@ function renderHistory(shifts) {
       item.at >= cycle.start && (item.at < cycle.end || (cycle.end === cycle.shift.end && item.at === cycle.end)));
     if (points.length) {
       const heading = document.createElement("strong");
-      heading.textContent = "Marcações de ponto";
+      heading.textContent = "Eventos da jornada";
       const records = document.createElement("ul");
       records.className = "point-records";
       for (const item of [...points].sort((a, b) => a.at - b.at)) {
@@ -411,7 +424,6 @@ function render() {
   txt("gps", latest.running ? "GPS monitorando" : latest.wanted ? "GPS aguardando" : "GPS desligado");
   txt("gpsToggle", latest.wanted ? "Desativar GPS" : "Ativar GPS");
   $("retryGps").hidden = !latest.wanted || latest.running;
-  $("manualStart").disabled = !!active || latest.pointBlocked;
   $("finish").disabled = !active || latest.pointBlocked;
   $("break").disabled = !active || latest.pointBlocked || current?.category === "break";
   $("resume").disabled = !active || latest.pointBlocked || current?.category !== "break";
@@ -426,7 +438,7 @@ function render() {
     gap ? "GPS sem confirmação. A lacuna fica no histórico." :
     stopped && current.category === "break" ? "Pausa confirmada. Cronômetro do ciclo zerado; os avisos de direção são reiniciados após 30 min de pausa registrada." :
     alert || (stopped ? "Parada atual. Confirme uma pausa ou aguarde o reconhecimento após 30 min." :
-    active ? "Em movimento" : "Bata o ponto de entrada ou ative o GPS para início automático.")));
+    active ? "Em movimento" : "Ative o GPS para início automático da jornada.")));
   if (!isAndroid && alert && reachedWebAlert !== alert && latest.running) {
     reachedWebAlert = alert;
     if (typeof Notification !== "undefined" && Notification.permission === "granted") {
@@ -482,7 +494,7 @@ $("gpsToggle").onclick = () => {
       Notification.permission === "default") void Notification.requestPermission().catch(() => {});
 };
 $("retryGps").onclick = () => device.tracking(session.user.id, true);
-function recordPoint(action, description) {
+function recordJourneyAction(action, description) {
   if (!session || !device[action](session.user.id)) {
     txt("pointStatus", "Não foi possível registrar. Confira a jornada e mantenha o veículo parado.");
     render();
@@ -492,16 +504,15 @@ function recordPoint(action, description) {
   render();
   return true;
 }
-$("manualStart").onclick = () => recordPoint("startManual", "Entrada registrada");
 $("finish").onclick = () => {
   if (!latest.active) return;
   const manual = latest.active.events?.some(event => event.kind === "manual-start");
-  if (!confirm(manual ? "Registrar a saída e encerrar o monitoramento GPS?" :
-      "Registrar a saída agora? O GPS continuará ativo para detectar nova jornada.")) return;
-  if (recordPoint("finish", "Saída registrada")) void sync();
+  if (!confirm(manual ? "Encerrar a jornada iniciada na versão anterior e desligar o GPS?" :
+      "Encerrar a jornada agora? O GPS continuará ativo para detectar nova jornada.")) return;
+  if (recordJourneyAction("finish", "Jornada encerrada")) void sync();
 };
-$("break").onclick = () => recordPoint("pauseManual", "Início do intervalo registrado");
-$("resume").onclick = () => recordPoint("resumeManual", "Retorno registrado");
+$("break").onclick = () => recordJourneyAction("pauseManual", "Início do intervalo registrado");
+$("resume").onclick = () => recordJourneyAction("resumeManual", "Retorno registrado");
 $("confirmPause").onclick = () => device.pause(session.user.id);
 $("confirmWork").onclick = () => device.classifyStop(session.user.id, "work");
 for (const id of ["historyPeriod", "historyDate"]) {
@@ -527,7 +538,7 @@ $("deleteForm").onsubmit = async (event) => {
     const reply = await signIn(config, session.user.email, $("deletePassword").value);
     await deleteAccount(config, session.user.id, reply.access_token);
     clearAccount(true);
-    txt("accessStatus", "Conta e jornadas sincronizadas excluídas.");
+    txt("accessStatus", "Conta, jornadas sincronizadas e pontos manuais locais excluídos.");
   } catch (error) { txt("accountStatus", error.message || "Não foi possível excluir a conta."); }
   finally { $("deletePassword").value = ""; accountBusy = false; }
 };
@@ -554,7 +565,7 @@ $("entry").value = localTime(Date.now());
 $("historyDate").value = localDateKey(Date.now());
 txt("gpsNotice", isAndroid ?
   "O Android mantém o GPS ativo com uma notificação, inclusive com a tela apagada. Confirme a pausa somente quando estiver descansando, com o caminhão parado." :
-  "Na web, mantenha a página visível para acompanhamento do GPS. O ponto manual também funciona sem sinal de GPS enquanto a página estiver disponível.");
+  "Na web, mantenha a página visível para acompanhamento do GPS. O ponto manual é separado do monitoramento GPS.");
 if (config?.accountUrl?.startsWith("https://")) {
   $("footer").hidden = false;
   $("privacy").onclick = () => device.openAccountPage(new URL("privacidade.html", config.accountUrl).href);

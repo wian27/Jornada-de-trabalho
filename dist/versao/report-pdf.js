@@ -45,7 +45,7 @@ export function makeReportPdf(report) {
     page = []; pages.push(page);
     rect(0, H - 104, W, 104, GREEN);
     text(M, H - 31, "JORNADA NA ESTRADA", 10, true, "0.86 0.96 0.66");
-    text(M, H - 57, "Espelho de ponto " + (report.period === "month" ? "mensal" : "diário"), 19, true, "1 1 1");
+    text(M, H - 57, "Relatório da jornada " + (report.period === "month" ? "mensal" : "diário"), 19, true, "1 1 1");
     text(M, H - 78, report.label + " | " + report.zone, 10, false, "1 1 1");
     text(M, H - 94, "Gerado em " + displayDay(dayKey(report.generatedAt)) + " " + markTime(report.generatedAt) +
       (report.provisional ? " | Dados em andamento" : ""), 9, false, "1 1 1");
@@ -100,13 +100,13 @@ export function makeReportPdf(report) {
     text(M, y, heading, 12, true); y -= 17;
     if (day.marks.length) {
       room(28, heading + " (continuação)");
-      text(M, y, "Marcações de ponto", 10, true); y -= 15;
+      text(M, y, "Eventos da jornada", 10, true); y -= 15;
       for (const mark of day.marks) {
         room(14, heading + " - marcações (continuação)");
         text(M + 5, y, markTime(mark.at), 9, true);
         text(M + 79, y, POINT_LABELS[mark.kind], 9); y -= 14;
       }
-    } else { room(14, heading + " (continuação)"); text(M, y, "Nenhuma nova marcação neste dia.", 9); y -= 14; }
+    } else { room(14, heading + " (continuação)"); text(M, y, "Nenhum novo evento neste dia.", 9); y -= 14; }
     if (day.intervals.length) {
       room(28, heading + " (continuação)"); text(M, y, "Períodos registrados", 10, true); y -= 15;
       for (const interval of day.intervals) {
