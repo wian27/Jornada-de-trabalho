@@ -219,7 +219,8 @@ async function sync() {
       readyLocal = [shift, ...readyLocal.filter((row) => row.id !== shift.id)];
       // Retain a usable offline copy before removing the pending record.
       const cached = new Map([...cloud, ...readyLocal].map(row => [row.id, row]));
-      if (device.cacheHistory(user, JSON.stringify([...cached.values()]))) device.synced(user, shift.id);
+      const completeCache = device.cacheHistory(user, JSON.stringify([...cached.values()]));
+      if (completeCache || JSON.parse(device.readHistory(user)).some(row => row.id === shift.id)) device.synced(user, shift.id);
     }
     const downloaded = await listShifts(config, user, access);
     if (session?.user.id !== user) return;
@@ -227,7 +228,7 @@ async function sync() {
     const cached = device.cacheHistory(user, JSON.stringify(cloud));
     const fetched = new Set(cloud.map((row) => row.id));
     readyLocal = readyLocal.filter((row) => !fetched.has(row.id));
-    txt("syncStatus", cached ? "Histórico sincronizado." : "Histórico sincronizado. Espaço insuficiente para guardar a cópia completa offline.");
+    txt("syncStatus", cached ? "Histórico sincronizado." : "Histórico sincronizado. Cópia offline parcial por limite de armazenamento.");
   } catch (error) {
     if (session?.user.id !== user) return;
     if (["TOKEN_EXPIRED", "INVALID_REFRESH_TOKEN", "USER_NOT_FOUND"].includes(error.code)) {

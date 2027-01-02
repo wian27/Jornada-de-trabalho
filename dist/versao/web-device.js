@@ -5,6 +5,8 @@ const VEHICLE_START_KMH = 10;
 const GPS_ONLY_START_KMH = 18;
 const STOP_KMH = 8;
 const authKey = "jornada-auth-v1";
+// Keep backup data bounded so continuous recording retains localStorage headroom.
+const MAX_HISTORY_CACHE_CHARS = 500_000;
 let owner = "", state = {}, watch = null, previous = null, anchor = null, candidate = null, motion = null, message = "";
 
 const parse = (value) => JSON.parse(value || "{}");
@@ -366,9 +368,25 @@ window.AndroidJornada = {
   cacheHistory(id, value) {
     if (owner !== id) return false;
     try {
-      if (!Array.isArray(JSON.parse(value))) return false;
-      localStorage.setItem(historyCacheKey(id), value);
-      return true;
+      const records = JSON.parse(value);
+      if (!Array.isArray(records)) return false;
+      if (value.length <= MAX_HISTORY_CACHE_CHARS) {
+        localStorage.setItem(historyCacheKey(id), value);
+        return true;
+      }
+      // Prefer the newest completed records when the full history will not fit.
+      const selected = [];
+      let size = 2;
+      for (const row of records.filter(item => item && Number.isFinite(item.start))
+          .sort((a, b) => b.start - a.start)) {
+        const entry = JSON.stringify(row);
+        const nextSize = size + entry.length + (selected.length ? 1 : 0);
+        if (nextSize > MAX_HISTORY_CACHE_CHARS) break;
+        selected.push(entry);
+        size = nextSize;
+      }
+      localStorage.setItem(historyCacheKey(id), "[" + selected.join(",") + "]");
+      return false;
     } catch { return false; }
   },
   synced(id, shift) {

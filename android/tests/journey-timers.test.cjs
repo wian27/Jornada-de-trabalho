@@ -377,3 +377,15 @@ test('cached history is isolated by account, survives reopening and is removed o
   h.device.openOwner(id);
   assert.equal(h.device.readHistory(id),'[]');
 });
+
+test('offline history cache reserves space by keeping recent records within a safe bound', () => {
+  const h = harness();
+  const rows = Array.from({length: 10}, (_, i) => ({id:'cached-'+i,start:100+i,end:200+i,extra:'x'.repeat(120000)}));
+  assert.equal(h.device.cacheHistory(id,JSON.stringify(rows)),false);
+  const cached=h.device.readHistory(id);
+  assert.ok(cached.length<=500000);
+  const parsed=JSON.parse(cached);
+  assert.equal(parsed[0].id,'cached-9');
+  assert.equal(parsed.length,4);
+  assert.equal(h.device.startManual(id),true);
+});
